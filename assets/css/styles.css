@@ -846,3 +846,7 @@ html.navd-open{overflow:hidden}
 /* destacado: doypack más grande */
 .feat .dp{left:0;top:-4%;width:47%}
 .feat .obj{inset:30% -2% auto 42%}
+/* packs: la foto completa, sin recortes */
+.pack .ph{background:#fff}
+.pack .ph img{object-fit:contain;padding:8px}
+@media (max-width:560px){.pack .ph{aspect-ratio:1/1}}
