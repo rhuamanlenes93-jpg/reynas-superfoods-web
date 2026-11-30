@@ -16,7 +16,7 @@ const SLIDES = [
     pieces:[['camu_x_ber',300,72,130,-10,0,'fruit'],['camu_ber',1100,72,162,8,0,'fruit'],['camu_x_ber',1310,363,190,15,1,'fruit'],['camu_ber',50,433,250,-6,0,'fruit'],['camu_x_ber',1190,588,230,-14,1,'fruit']]},
 ];
 // hojas verdes detrás del montículo (iguales en todas las diapositivas)
-const LEAVES = [['leaf',-40,560,190,4,0,'leaf'],['leaf',300,482,100,-28,1,'leaf',1],['leaf',875,414,125,-38,0,'leaf',1],['leaf',1165,490,160,12,1,'leaf'],['leaf',1225,560,125,34,0,'leaf']];
+const LEAVES = []; // sin hojas sueltas: cada fruta trae su propia hoja
 SLIDES.forEach(s => { s.pieces = LEAVES.concat(s.pieces); });
 const MAIN_W = 840, MAIN_BOTTOM = 762, MAIN_W_M = 570, MAIN_BOTTOM_M = 800;
 const SHADOWS = [[200,722,240,26],[720,754,640,38],[1320,815,220,22],[1090,766,260,26]];
@@ -75,7 +75,9 @@ function layout(){
   const visible = Math.min(1440, W/u) * 0.92;
   pieceEls.forEach(o => {
     const sm = mobile && g0(o) !== 'corner', g = o._g, k = sm ? (g.layer === 'leaf' ? 0.6 : g.y < 100 ? 0.9 : 0.62) : 1, pull = sm ? 0.5 : 1;
-    const w = g.pw * k, h = g.ph * k, cx = 720 + (g.x + g.pw/2 - 720) * pull, cy = g.y + g.ph/2;
+    const w = g.pw * k, h = g.ph * k; let cx = 720 + (g.x + g.pw/2 - 720) * pull; const cy = g.y + g.ph/2;
+    const half = Math.min(720, W / u / 2) - 12, lim = Math.max(0, half - w / 2);
+    if (g.layer === 'fruit') cx = Math.min(720 + lim, Math.max(720 - lim, cx));
     Object.assign(o.style,{left:U(cx - w/2),top:U(cy - h/2),width:U(w),height:U(h),display:mobile && g.hm ? 'none' : ''});
   });
   const MW = mobile ? MAIN_W_M : MAIN_W, MB = mobile ? MAIN_BOTTOM_M : MAIN_BOTTOM;

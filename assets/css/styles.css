@@ -834,3 +834,15 @@ html.navd-open{overflow:hidden}
 /* secciones un poco más juntas */
 .sec{padding:clamp(40px,5vw,76px) 0}
 @media (max-width:860px){.sec{padding:36px 0}}
+
+/* espacio entre secciones: el mismo en toda la página */
+.sec{padding:clamp(36px,4.5vw,64px) 0}
+@media (max-width:860px){.sec{padding:36px 0}}
+.s-head{margin-bottom:28px}
+/* frutas de la portada con movimiento también en celular */
+.lite .hero .piece>i{animation:bob var(--d) ease-in-out var(--dl) infinite alternate}
+.lite .feat .obj img{animation:float 6s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.lite .hero .piece>i,.lite .feat .obj img{animation:none}}
+/* destacado: doypack más grande */
+.feat .dp{left:0;top:-4%;width:47%}
+.feat .obj{inset:30% -2% auto 42%}
