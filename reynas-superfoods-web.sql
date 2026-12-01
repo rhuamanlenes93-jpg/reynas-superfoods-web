@@ -508,3 +508,25 @@ insert into public.products(name, category, sort, active, image_url) values
 ('Inulina','Otros',606,true,'o_inulina'),
 ('Goma guar','Otros',607,true,'o_guar'),
 ('Colágeno hidrolizado','Otros',608,true,'o_colageno');
+
+-- =========================================================
+-- 15. Correlativos de boletas y facturas (agente Factus)
+--     El agente pide la serie y el número ya asignados (p. ej. B001-00000001).
+--     Solo la Edge Function (service_role) puede pedir el siguiente número.
+-- =========================================================
+create table if not exists private.invoice_counters (
+  series text primary key check (series ~ '^[BF][A-Z0-9]{3}$'),
+  last integer not null default 0 check (last >= 0)
+);
+create or replace function public.next_invoice_number(p_series text)
+returns integer language plpgsql security definer set search_path = '' as $$
+declare n integer;
+begin
+  if p_series is null or p_series !~ '^[BF][A-Z0-9]{3}$' then raise exception 'serie_invalida'; end if;
+  insert into private.invoice_counters as c (series, last) values (p_series, 1)
+  on conflict (series) do update set last = c.last + 1
+  returning last into n;
+  return n;
+end; $$;
+revoke all on function public.next_invoice_number(text) from public, anon, authenticated;
+grant execute on function public.next_invoice_number(text) to service_role;
