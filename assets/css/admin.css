@@ -320,3 +320,19 @@ select.a-in{padding-right:34px}
 .days .bars b{position:absolute;bottom:calc(var(--h,0%) + 2px);font-size:10.5px;color:var(--muted);font-weight:600}
 .days .ax{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-top:6px}
 @media (max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.dgrid{grid-template-columns:minmax(0,1fr)}}
+/* Libro de Reclamaciones */
+.lr-item{border:1px solid var(--line);border-radius:14px;margin-bottom:10px;background:#FDFBF6}
+.lr-item summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:12px 16px;cursor:pointer;list-style:none}
+.lr-item summary::-webkit-details-marker{display:none}
+.lr-item summary span:not(.lr-tag){color:var(--muted);font-size:13.5px}
+.lr-item[open] summary{border-bottom:1px solid var(--line)}
+.lr-item dl{display:grid;grid-template-columns:140px minmax(0,1fr);gap:6px 14px;padding:14px 16px;font-size:14px}
+.lr-item dt{color:var(--muted)}
+.lr-item dd{margin:0;overflow-wrap:anywhere}
+.lr-item dd.pre{white-space:pre-wrap}
+.lr-item .af,.lr-item .row-end{margin:0 16px 14px}
+.lr-item .row-end{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.lr-tag{margin-left:auto;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;background:#FFF1D6;color:#8A5A00}
+.lr-tag.late{background:#FCE3DF;color:#9B2C1D}
+.lr-tag.ok{background:#E3F2DE;color:#2E6B2A}
+@media (max-width:600px){.lr-item dl{grid-template-columns:minmax(0,1fr)}}

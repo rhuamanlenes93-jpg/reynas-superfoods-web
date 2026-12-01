@@ -95,11 +95,15 @@ document.body.insertAdjacentHTML('beforeend', `
             <label class="af">Horario de atención<input class="a-in" id="eHor" placeholder="Lunes a sábado, 9 a. m. a 6 p. m."></label>
             <label class="af">¿A dónde envían?<input class="a-in" id="eZona" placeholder="Lima y provincias"></label>
             <label class="af">Días para avisar de un producto dañado<input class="a-in" id="eDias" inputmode="numeric" maxlength="2" placeholder="7"></label>
-            <label class="af span2">Enlace de tu Libro de Reclamaciones (Indecopi)<input class="a-in" id="eLibro" type="url" placeholder="https://consumidor.indecopi.gob.pe/tulibro/…"><small>Créalo gratis en consumidor.indecopi.gob.pe/tulibro y pega aquí el enlace que te dan.</small></label>
+            <label class="af span2">Enlace de tu Libro de Reclamaciones (Indecopi)<input class="a-in" id="eLibro" type="url" placeholder="https://consumidor.indecopi.gob.pe/tulibro/…"><small>Opcional: la página ya tiene su propio Libro de Reclamaciones. Si también tienes uno en Indecopi, pega aquí el enlace.</small></label>
             <label class="af span2">Página de Facebook<input class="a-in" id="eFb" type="url" placeholder="https://www.facebook.com/…"></label>
           </div>
           <div class="row-end"><span class="a-err" id="eMsg" role="status"></span><button class="btn pri" type="submit">Guardar datos</button></div>
         </form>
+        <div class="box" id="lrBox">
+          <div class="box-h"><div><h3>Libro de Reclamaciones</h3><p class="hint">Reclamos y quejas que los clientes registran en la página. Por ley debes responder en un máximo de 15 días hábiles.</p></div></div>
+          <div id="lrList"><p class="hint">Cargando…</p></div>
+        </div>
         <div class="box">
           <h3>¿Qué hago en cada sección?</h3>
           <div class="guide">
@@ -240,7 +244,7 @@ document.body.insertAdjacentHTML('beforeend', `
 const admin = $('#admin'), aLogin = $('#aLogin'), aApp = $('#aApp'), aForm = $('#aForm'), bModal = $('#bModal');
 const aList = $('#aList'), aQ = $('#aQ');
 let editing = null, formImg = '', aProducts = [], aOrders = [], aInvoices = [], billing = {}, apiReady = null;
-let empresa = {};
+let empresa = {}, aComplaints = null;
 let view = 'home', catSel = 'Todas', ordSel = 'todos', txtSel = null, aCart = [], dRange = 30;
 const aById = id => aProducts.find(p => p.id === id);
 const CAT_C = COLORS;
@@ -317,21 +321,22 @@ async function renderAdmin(){
   try { const em = localStorage.getItem('reynas.adminEmail'); if (em) $('#aUser').textContent = em; } catch {}
   aGo(view);
   try {
-    const [rows, os, st, inv, ce] = await Promise.all([
+    const [rows, os, st, inv, ce, lr] = await Promise.all([
       sb('/rest/v1/products?select=*&order=sort.asc,name.asc', { auth:true }),
       sb('/rest/v1/orders?select=*&order=created_at.desc&limit=500', { auth:true }),
       sb('/rest/v1/settings?select=key,value'),
       sb('/rest/v1/invoices?select=*&order=created_at.desc&limit=500', { auth:true }).catch(() => []),
-      sb('/rest/v1/cart_events?select=created_at,product_name,qty&order=created_at.desc&limit=5000', { auth:true }).catch(() => [])
+      sb('/rest/v1/cart_events?select=created_at,product_name,qty&order=created_at.desc&limit=5000', { auth:true }).catch(() => []),
+      sb('/rest/v1/complaints?select=*&order=created_at.desc&limit=300', { auth:true }).catch(() => null)
     ]);
-    aProducts = rows.map(r => fromRow(r, true)); aOrders = os; aInvoices = inv; aCart = ce;
+    aProducts = rows.map(r => fromRow(r, true)); aOrders = os; aInvoices = inv; aCart = ce; aComplaints = lr;
     billing = (st.find(s => s.key === 'billing') || {}).value || {};
     empresa = (st.find(s => s.key === 'empresa') || {}).value || {}; fillEmpresa();
   } catch (err) { aMsg('No se pudo cargar el panel: ' + err.message, 'err'); }
   renderAll_();
   checkApi();
 }
-function renderAll_(){ renderHome(); aRenderCats(); renderProducts(); renderOrders(); if (view === 'bill') renderBilling(); if (view === 'txt') renderTexts(); }
+function renderAll_(){ renderHome(); renderComplaints(); aRenderCats(); renderProducts(); renderOrders(); if (view === 'bill') renderBilling(); if (view === 'txt') renderTexts(); }
 
 // convierte la foto ya reducida (data:...) en archivo sin hacer peticiones de red
 function dataUrlToBlob(d){
@@ -341,6 +346,44 @@ function dataUrlToBlob(d){
   for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
   return new Blob([arr], { type });
 }
+
+/* ---------- Libro de Reclamaciones ---------- */
+function bizDaysLeft(created){ // días hábiles que quedan de los 15 (lunes a viernes)
+  let d = new Date(created), n = 0; const now = new Date();
+  while (d < now){ d = new Date(d.getTime() + DAY); const w = d.getDay(); if (w && w < 6 && d <= now) n++; }
+  return 15 - n;
+}
+function renderComplaints(){
+  const box = $('#lrList'); if (!box) return;
+  if (aComplaints === null){ box.innerHTML = '<p class="hint">El Libro de Reclamaciones se activará en unos minutos.</p>'; return; }
+  if (!aComplaints.length){ box.innerHTML = '<p class="hint">No hay reclamos registrados. 🎉</p>'; return; }
+  const DOC = { dni:'DNI', ce:'CE', pasaporte:'Pasaporte', ruc:'RUC' };
+  box.innerHTML = aComplaints.map(c => {
+    const left = bizDaysLeft(c.created_at), done = c.status === 'respondido';
+    const tag = done ? '<span class="lr-tag ok">Respondido</span>' : `<span class="lr-tag ${left <= 3 ? 'late' : ''}">${left > 0 ? `Quedan ${left} días hábiles` : 'Plazo vencido'}</span>`;
+    const wa = c.phone ? `https://wa.me/${c.phone.replace(/\D/g, '').replace(/^9/, '519')}?text=${encodeURIComponent(`Hola ${c.name}, le escribimos de Reyna's Superfoods sobre su ${c.kind} N.° ${c.code}.`)}` : '';
+    return `<details class="lr-item" data-id="${c.id}"><summary><b>${esc(c.code)}</b><span>${esc(c.name)} · ${c.kind === 'queja' ? 'Queja' : 'Reclamo'} · ${new Date(c.created_at).toLocaleDateString('es-PE')}</span>${tag}</summary>
+      <dl><dt>Documento</dt><dd>${DOC[c.doc_type] || ''} ${esc(c.doc_number)}</dd><dt>Domicilio</dt><dd>${esc(c.address)}</dd>
+      <dt>Contacto</dt><dd>${esc([c.phone, c.email].filter(Boolean).join(' · '))}</dd>${c.guardian ? `<dt>Apoderado</dt><dd>${esc(c.guardian)}</dd>` : ''}
+      <dt>${c.item_type === 'servicio' ? 'Servicio' : 'Producto'}</dt><dd>${esc(c.item)}${c.amount ? ` · S/ ${Number(c.amount).toFixed(2)}` : ''}${c.order_code ? ` · Pedido ${esc(c.order_code)}` : ''}</dd>
+      <dt>Detalle</dt><dd class="pre">${esc(c.detail)}</dd><dt>Pedido del cliente</dt><dd class="pre">${esc(c.request)}</dd></dl>
+      <label class="af">Respuesta y acciones adoptadas<textarea class="a-in" rows="4" maxlength="3000" data-lr-resp>${esc(c.response || '')}</textarea></label>
+      <div class="row-end">${c.email ? `<a class="btn" href="mailto:${esc(c.email)}?subject=${encodeURIComponent(`Respuesta a su ${c.kind} N.° ${c.code}`)}">Enviar por correo</a>` : ''}${wa ? `<a class="btn" href="${wa}" target="_blank" rel="noopener">Escribir por WhatsApp</a>` : ''}<button class="btn pri" type="button" data-lr-save>Guardar respuesta</button></div>
+    </details>`;
+  }).join('');
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-lr-save]'); if (!b) return;
+  const it = b.closest('.lr-item'), id = Number(it.dataset.id), txt = it.querySelector('[data-lr-resp]').value.trim();
+  if (txt.length < 5) return aMsg('Escribe la respuesta antes de guardar.', 'err');
+  b.disabled = true;
+  try {
+    const [row] = await sb(`/rest/v1/complaints?id=eq.${id}`, { method:'PATCH', auth:true, prefer:'return=representation', body:{ response: txt, status:'respondido', responded_at: new Date().toISOString() } });
+    const c = aComplaints.find(x => x.id === id); if (c && row) Object.assign(c, row);
+    renderComplaints(); aMsg('Respuesta guardada. Envíasela al cliente por correo o WhatsApp.');
+  } catch (ex) { aMsg('No se pudo guardar: ' + ex.message, 'err'); }
+  finally { b.disabled = false; }
+});
 /* ---------- inicio ---------- */
 const DAY = 864e5;
 const startOfDay = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };

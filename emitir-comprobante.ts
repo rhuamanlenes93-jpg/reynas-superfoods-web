@@ -17,6 +17,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 
 const allowed = (origin: string) =>
   /^https:\/\/([a-z0-9-]+\.)?reynasuperfoods\.pages\.dev$/.test(origin) ||
+  /^https:\/\/(www\.)?reynassuperfoods\.com$/.test(origin) ||
   (Deno.env.get('SITE_ORIGINS') || '').split(',').map((s) => s.trim()).filter(Boolean).includes(origin);
 let cors: Record<string, string> = {};
 const json = (body: unknown, status = 200) =>

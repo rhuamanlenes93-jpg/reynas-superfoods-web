@@ -530,3 +530,58 @@ begin
 end; $$;
 revoke all on function public.next_invoice_number(text) from public, anon, authenticated;
 grant execute on function public.next_invoice_number(text) to service_role;
+
+-- =========================================================
+-- 16. Libro de Reclamaciones virtual (Código de Protección y Defensa del Consumidor, D.S. 011-2011-PCM)
+--     Cada reclamo recibe un número correlativo (LR-2026-000001). Los visitantes solo pueden
+--     registrar con public.submit_complaint (valida y limita); solo los administradores leen y responden.
+-- =========================================================
+create sequence if not exists private.complaint_seq;
+create table if not exists public.complaints (
+  id bigint generated always as identity primary key,
+  code text not null unique,
+  created_at timestamptz not null default now(),
+  kind text not null check (kind in ('reclamo','queja')),
+  name text not null check (char_length(name) between 3 and 120),
+  doc_type text not null check (doc_type in ('dni','ce','pasaporte','ruc')),
+  doc_number text not null check (doc_number ~ '^[A-Za-z0-9-]{6,15}$'),
+  address text not null check (char_length(address) between 5 and 200),
+  phone text check (phone is null or phone ~ '^[0-9+ -]{6,20}$'),
+  email text check (email is null or (char_length(email) <= 120 and email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$')),
+  guardian text check (guardian is null or char_length(guardian) <= 120),
+  item_type text not null check (item_type in ('producto','servicio')),
+  item text not null check (char_length(item) between 2 and 200),
+  amount numeric(12,2) check (amount is null or amount between 0 and 9999999),
+  order_code text check (order_code is null or char_length(order_code) <= 20),
+  detail text not null check (char_length(detail) between 10 and 2000),
+  request text not null check (char_length(request) between 5 and 1000),
+  status text not null default 'pendiente' check (status in ('pendiente','respondido')),
+  response text check (response is null or char_length(response) <= 3000),
+  responded_at timestamptz
+);
+create index if not exists complaints_created_idx on public.complaints (created_at desc);
+alter table public.complaints enable row level security;
+grant select, update on public.complaints to authenticated;
+create policy complaints_admin_read on public.complaints for select to authenticated using ((select private.is_admin()));
+create policy complaints_admin_update on public.complaints for update to authenticated
+  using ((select private.is_admin())) with check ((select private.is_admin()));
+
+create or replace function public.submit_complaint(p jsonb)
+returns table (code text, created_at timestamptz)
+language plpgsql security definer set search_path = '' as $$
+declare v_code text; v_at timestamptz; amt numeric;
+begin
+  if p is null or jsonb_typeof(p) <> 'object' then raise exception 'reclamo_invalido'; end if;
+  if (select count(*) from public.complaints c where c.created_at > now() - interval '10 minutes') >= 20 then raise exception 'demasiados_reclamos'; end if;
+  amt := nullif(regexp_replace(coalesce(p->>'amount',''), '[^0-9.]', '', 'g'), '')::numeric;
+  v_code := 'LR-' || to_char(now() at time zone 'America/Lima', 'YYYY') || '-' || lpad(nextval('private.complaint_seq')::text, 6, '0');
+  insert into public.complaints (code, kind, name, doc_type, doc_number, address, phone, email, guardian,
+    item_type, item, amount, order_code, detail, request)
+  values (v_code, p->>'kind', btrim(p->>'name'), p->>'doc_type', btrim(p->>'doc_number'), btrim(p->>'address'),
+    nullif(btrim(p->>'phone'), ''), nullif(lower(btrim(p->>'email')), ''), nullif(btrim(p->>'guardian'), ''),
+    p->>'item_type', btrim(p->>'item'), amt, nullif(upper(btrim(p->>'order_code')), ''), btrim(p->>'detail'), btrim(p->>'request'))
+  returning complaints.created_at into v_at;
+  return query select v_code, v_at;
+end; $$;
+revoke all on function public.submit_complaint(jsonb) from public;
+grant execute on function public.submit_complaint(jsonb) to anon, authenticated;

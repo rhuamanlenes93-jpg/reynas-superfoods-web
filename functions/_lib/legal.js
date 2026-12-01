@@ -23,29 +23,96 @@ const WA2 = ` o al <a href="https://wa.me/51992595837" rel="noopener">+51 992 59
 const contacto = d => d.correo ? `al correo <a href="mailto:${esc(d.correo)}">${esc(d.correo)}</a> o por <a href="${WA_URL}" rel="noopener">${WA_TXT}</a>${WA2}` : `por <a href="${WA_URL}" rel="noopener">${WA_TXT}</a>${WA2}`;
 const ficha = d => `<div class="pg-card-legal"><p><b>${esc(d.rs)}</b></p>${d.ruc ? `<p>RUC ${esc(d.ruc)}</p>` : ''}<p>Domicilio: ${esc(d.dir)}</p><p>Contacto: ${contacto(d)}</p>${d.horario ? `<p>Horario de atención: ${esc(d.horario)}</p>` : ''}</div>`;
 
-export function libroPage({ origin, data }){
-  const d = emp(data.empresa);
-  const body = `<article class="pg-doc">
-<h1>Libro de Reclamaciones</h1>
-<p class="pg-upd">Conforme a lo establecido en el Código de Protección y Defensa del Consumidor, contamos con un Libro de Reclamaciones virtual a tu disposición.</p>
-<div class="pg-libro-box">
-  <h2>Registra tu reclamo o queja</h2>
-  ${d.libro
-    ? `<p>Se abre el Libro de Reclamaciones virtual de ${esc(d.rs)}. Al terminar recibirás una copia de tu hoja de reclamación.</p><p style="margin-top:16px"><a class="pg-btn pri" href="${esc(d.libro)}" rel="noopener" target="_blank">Abrir el Libro de Reclamaciones</a></p>`
-    : `<p>Escríbenos ${contacto(d)} con tu nombre, tu DNI, el producto, el monto y lo que pasó. Te enviamos una copia de tu reclamo y una respuesta por escrito.</p><p style="margin-top:16px"><a class="pg-btn pri" href="${WA_URL}?text=${encodeURIComponent('Hola, quiero registrar un reclamo en el Libro de Reclamaciones.')}" rel="noopener">Registrar mi reclamo por WhatsApp</a></p>`}
-</div>
-<h2>Datos del proveedor</h2>
-${ficha(d)}
-<h2>¿Reclamo o queja?</h2>
+const LIBRO_INFO = `<h2>¿Reclamo o queja?</h2>
 <ul>
   <li><b>Reclamo:</b> no estás conforme con el producto que compraste (llegó dañado, no es el que pediste, faltó algo).</li>
   <li><b>Queja:</b> no estás conforme con la atención, aunque no tenga que ver directamente con el producto.</li>
 </ul>
 <h2>¿Cuándo te respondemos?</h2>
-<p>Respondemos por escrito en un plazo máximo de 15 días hábiles desde que registras tu reclamo o queja.</p>
-<p>Presentar un reclamo en este libro no impide que acudas a otras vías de solución de controversias ni es requisito previo para presentar una denuncia ante el Indecopi.</p>
+<p>Respondemos por escrito al correo o teléfono que indiques, en un plazo máximo de 15 días hábiles desde que registras tu reclamo o queja.</p>
+<p>La formulación del reclamo no impide acudir a otras vías de solución de controversias ni es requisito previo para interponer una denuncia ante el Indecopi.</p>`;
+
+const opt = (v, t, cur) => `<option value="${v}"${cur === v ? ' selected' : ''}>${t}</option>`;
+
+export function libroPage({ origin, data, values = {}, error = '' }){
+  const d = emp(data.empresa);
+  const v = k => esc(values[k] || '');
+  const ext = d.libro
+    ? `<p class="pg-libro-alt">También puedes usar el <a href="${esc(d.libro)}" rel="noopener" target="_blank">Libro de Reclamaciones de Indecopi</a>.</p>` : '';
+  const body = `<article class="pg-doc pg-lr">
+<h1>Libro de Reclamaciones</h1>
+<p class="pg-upd">Conforme a lo establecido en el Código de Protección y Defensa del Consumidor, este establecimiento cuenta con un Libro de Reclamaciones virtual a tu disposición.</p>
+<h2>Datos del proveedor</h2>
+${ficha(d)}
+<form class="lr-form" method="post" action="/libro-de-reclamaciones" novalidate>
+  ${error ? `<p class="lr-err" role="alert">${esc(error)}</p>` : ''}
+  <fieldset><legend>1. Identificación del consumidor reclamante</legend>
+    <label class="lr-f lr-2">Nombre completo<input name="name" required maxlength="120" autocomplete="name" value="${v('name')}"></label>
+    <label class="lr-f">Tipo de documento<select name="doc_type">${opt('dni','DNI',values.doc_type)}${opt('ce','Carné de extranjería',values.doc_type)}${opt('pasaporte','Pasaporte',values.doc_type)}${opt('ruc','RUC',values.doc_type)}</select></label>
+    <label class="lr-f">Número de documento<input name="doc_number" required maxlength="15" inputmode="numeric" value="${v('doc_number')}"></label>
+    <label class="lr-f lr-2">Domicilio<input name="address" required maxlength="200" autocomplete="street-address" value="${v('address')}"></label>
+    <label class="lr-f">Teléfono<input name="phone" maxlength="20" inputmode="tel" autocomplete="tel" value="${v('phone')}"></label>
+    <label class="lr-f">Correo electrónico<input name="email" type="email" maxlength="120" autocomplete="email" value="${v('email')}"></label>
+    <label class="lr-f lr-2"><span>Padre, madre o apoderado <small>(solo si eres menor de edad)</small></span><input name="guardian" maxlength="120" value="${v('guardian')}"></label>
+  </fieldset>
+  <fieldset><legend>2. Identificación del bien contratado</legend>
+    <div class="lr-f lr-2 lr-radios" role="radiogroup" aria-label="Tipo de bien">
+      <label><input type="radio" name="item_type" value="producto"${values.item_type !== 'servicio' ? ' checked' : ''}> Producto</label>
+      <label><input type="radio" name="item_type" value="servicio"${values.item_type === 'servicio' ? ' checked' : ''}> Servicio</label>
+    </div>
+    <label class="lr-f lr-2">Descripción del producto o servicio<input name="item" required maxlength="200" placeholder="Ej.: Harina de maca negra 500 g" value="${v('item')}"></label>
+    <label class="lr-f">Monto reclamado (S/)<input name="amount" inputmode="decimal" maxlength="12" placeholder="0.00" value="${v('amount')}"></label>
+    <label class="lr-f"><span>Código de pedido <small>(si lo tienes)</small></span><input name="order_code" maxlength="20" placeholder="R-XXXX" value="${v('order_code')}"></label>
+  </fieldset>
+  <fieldset><legend>3. Detalle de la reclamación y pedido del consumidor</legend>
+    <div class="lr-f lr-2 lr-radios" role="radiogroup" aria-label="Tipo">
+      <label><input type="radio" name="kind" value="reclamo"${values.kind !== 'queja' ? ' checked' : ''}> <span><b>Reclamo</b>: disconformidad con el producto o servicio</span></label>
+      <label><input type="radio" name="kind" value="queja"${values.kind === 'queja' ? ' checked' : ''}> <span><b>Queja</b>: disconformidad con la atención</span></label>
+    </div>
+    <label class="lr-f lr-2">Detalle<textarea name="detail" required maxlength="2000" rows="5">${v('detail')}</textarea></label>
+    <label class="lr-f lr-2">Pedido<textarea name="request" required maxlength="1000" rows="3" placeholder="¿Qué solución esperas?">${v('request')}</textarea></label>
+  </fieldset>
+  <div class="lr-hp" aria-hidden="true"><label>No llenar<input name="website" tabindex="-1" autocomplete="off"></label></div>
+  <label class="lr-ok"><input type="checkbox" name="acepto" value="1" required> <span>Declaro que los datos consignados son correctos y acepto que se usen para atender mi reclamo, según la <a href="/privacidad">política de privacidad</a>.</span></label>
+  <button class="pg-btn pri" type="submit">Enviar reclamo</button>
+  <p class="lr-note">Al enviar recibirás tu hoja de reclamación con su número. Guárdala o imprímela.</p>
+</form>
+${ext}
+${LIBRO_INFO}
 </article>`;
-  return layout({ origin, path: '/libro-de-reclamaciones', title: "Libro de Reclamaciones | Reyna's Superfoods", description: `Libro de Reclamaciones virtual de ${d.rs}. Registra tu reclamo o queja y te respondemos en un máximo de 15 días hábiles.`, body, empresa: data.empresa });
+  return layout({ origin, path: '/libro-de-reclamaciones', title: "Libro de Reclamaciones | Reyna's Superfoods", description: `Libro de Reclamaciones virtual de ${d.rs}. Registra tu reclamo o queja y te respondemos en un máximo de 15 días hábiles.`, body, empresa: data.empresa, status: error ? 400 : 200 });
+}
+
+const DOC = { dni:'DNI', ce:'Carné de extranjería', pasaporte:'Pasaporte', ruc:'RUC' };
+export function hojaPage({ origin, data, c }){
+  const d = emp(data.empresa);
+  const fecha = new Date(c.created_at).toLocaleString('es-PE', { timeZone: 'America/Lima', dateStyle: 'long', timeStyle: 'short' });
+  const row = (k, val) => val ? `<tr><th>${k}</th><td>${esc(val)}</td></tr>` : '';
+  const body = `<article class="pg-doc pg-lr">
+<div class="lr-done"><h1>Reclamo registrado</h1><p>Tu ${c.kind} fue registrado con el número <b>${esc(c.code)}</b>. Te responderemos en un plazo máximo de 15 días hábiles${c.email ? ' al correo ' + esc(c.email) : c.phone ? ' al teléfono ' + esc(c.phone) : ''}.</p>
+<p><button class="pg-btn pri" type="button" data-print>Imprimir o guardar en PDF</button> <a class="pg-btn" href="/">Volver a la tienda</a></p></div>
+<section class="lr-hoja">
+<h2>Hoja de reclamación N.° ${esc(c.code)}</h2>
+<p class="lr-fecha">Fecha: ${esc(fecha)}</p>
+<table>
+<tr><th colspan="2">Proveedor</th></tr>
+${row('Razón social', d.rs)}${row('RUC', d.ruc)}${row('Domicilio', d.dir)}
+<tr><th colspan="2">1. Consumidor reclamante</th></tr>
+${row('Nombre', c.name)}${row(DOC[c.doc_type] || 'Documento', c.doc_number)}${row('Domicilio', c.address)}${row('Teléfono', c.phone)}${row('Correo', c.email)}${row('Padre, madre o apoderado', c.guardian)}
+<tr><th colspan="2">2. Bien contratado</th></tr>
+${row('Tipo', c.item_type === 'servicio' ? 'Servicio' : 'Producto')}${row('Descripción', c.item)}${row('Monto reclamado', c.amount ? 'S/ ' + Number(c.amount).toFixed(2) : '')}${row('Código de pedido', c.order_code)}
+<tr><th colspan="2">3. Detalle de la reclamación</th></tr>
+${row('Tipo', c.kind === 'queja' ? 'Queja' : 'Reclamo')}${row('Detalle', c.detail)}${row('Pedido', c.request)}
+<tr><th colspan="2">4. Observaciones y acciones adoptadas por el proveedor</th></tr>
+<tr><td colspan="2">Pendiente de respuesta (plazo máximo: 15 días hábiles).</td></tr>
+</table>
+<p class="lr-small">La formulación del reclamo no impide acudir a otras vías de solución de controversias ni es requisito previo para interponer una denuncia ante el Indecopi.</p>
+</section>
+<script src="/assets/js/libro.js" defer></script>
+</article>`;
+  const res = layout({ origin, path: '/libro-de-reclamaciones', title: `Hoja de reclamación ${c.code} | Reyna's Superfoods`, description: 'Hoja de reclamación', body, empresa: data.empresa });
+  res.headers.set('Cache-Control', 'no-store'); res.headers.set('X-Robots-Tag', 'noindex');
+  return res;
 }
 
 export function privacidadPage({ origin, data }){

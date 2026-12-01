@@ -4,8 +4,8 @@
    Los datos salen de Supabase: lo que la dueña cambia en el panel aparece aquí solo. */
 import { NUTRI } from './nutri.js';
 
-const SB_URL = 'https://cauphvgvqtcvmcsvbyry.supabase.co';
-const SB_KEY = 'sb_publishable_gpHao0azXWKB31UoQrRt-w_pFBnE3bY'; // clave publicable (la misma de config.js)
+export const SB_URL = 'https://cauphvgvqtcvmcsvbyry.supabase.co';
+export const SB_KEY = 'sb_publishable_gpHao0azXWKB31UoQrRt-w_pFBnE3bY'; // clave publicable (la misma de config.js)
 const WA = '51918515262';
 const SITE = "Reyna's Superfoods";
 // mismas cabeceras de seguridad que _headers (las páginas generadas aquí no las reciben de ese archivo)
