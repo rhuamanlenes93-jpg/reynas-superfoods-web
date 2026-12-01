@@ -870,3 +870,6 @@ html.navd-open{overflow:hidden}
 }
 .mv-bd>p{transition:padding .35s var(--ease)}
 @media (prefers-reduced-motion:reduce){.mv-bd,.mv-bd>p,.mv-tg svg{transition:none}}
+/* misión y visión: sin inclinación ni salto al pasar el puntero, solo se despliega */
+.mv-card,.mv-card:hover,.mv-card:active{scale:1;box-shadow:none;--px:0;--py:0}
+.mv-card::after{display:none}

@@ -176,7 +176,7 @@ let tiltEl = null, tiltRaf = 0;
 function setTilt(el, x, y){ el.style.setProperty('--px', x.toFixed(3)); el.style.setProperty('--py', y.toFixed(3)); }
 document.addEventListener('pointermove', e => {
   if (!FINE.matches || RM.matches) return;
-  const el = e.target.closest('.card');
+  const el = e.target.closest('.card:not(.mv-card)');
   if (tiltEl && tiltEl !== el){ tiltEl.classList.remove('tilting'); setTilt(tiltEl, 0, 0); tiltEl = null; }
   if (!el) return;
   tiltEl = el; el.classList.add('tilting');
@@ -429,3 +429,8 @@ document.addEventListener('click', e => {
   const card = b.closest('.mv-card'), open = !card.classList.contains('open');
   card.classList.toggle('open', open); b.setAttribute('aria-expanded', String(open));
 });
+// en PC, al sacar el puntero la tarjeta vuelve a cerrarse
+document.querySelectorAll('.mv-card').forEach(c => c.addEventListener('mouseleave', () => {
+  if (!FINE.matches) return;
+  c.classList.remove('open'); c.querySelector('.mv-tg')?.setAttribute('aria-expanded', 'false');
+}));
