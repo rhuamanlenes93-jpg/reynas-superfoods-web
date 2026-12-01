@@ -395,7 +395,7 @@ function renderHome(){
   $('#sVis').textContent = vis; $('#sHid').textContent = hid ? `${hid} escondidos` : 'Ninguno escondido';
   $('#sNew').textContent = mes; $('#sOrdAll').textContent = `${hoy ? hoy + ' hoy · ' : ''}${aOrders.length} en total`;
   $('#sInv').textContent = aInvoices.filter(i => i.status === 'aceptado').length;
-  $('#sApi').textContent = apiReady ? 'Facturación conectada' : 'Esperando el acceso a la API';
+  $('#sApi').textContent = apiReady ? 'Facturación conectada' : 'Falta conectar el equipo de facturación';
   $('#cProd').textContent = aProducts.length || '';
   $('#cOrd').textContent = hoy || '';
   $('#cOrd').title = hoy ? `${hoy} pedidos hoy` : '';
@@ -666,7 +666,7 @@ function renderBilling(){
   $('#bApi').className = 'box api ' + (apiReady ? 'on' : 'off');
   $('#bApi').innerHTML = apiReady
     ? `<span class="dot"></span><div><h3>Facturación conectada</h3><p>Las boletas y facturas se envían a SUNAT a través de Factus.${filled ? '' : ' <b>Completa abajo los datos de tu empresa.</b>'}</p></div>`
-    : `<span class="dot"></span><div><h3>Esperando el acceso a la API</h3><p>Todo está listo. Cuando el proveedor del facturador (Factus) entregue el acceso, se activa sin cambiar nada más. Mientras tanto puedes preparar boletas: quedan como <b>pendientes</b> y se emiten con un toque cuando se active.</p></div>`;
+    : `<span class="dot"></span><div><h3>Falta conectar el equipo de facturación</h3><p>Factus ya aprobó las boletas de prueba. Solo falta instalar el programa de facturación en el equipo donde se emitirán (tu laptop o un servidor). Mientras tanto puedes preparar boletas: quedan como <b>pendientes</b> y se emiten con un toque cuando quede conectado.</p></div>`;
   $('#cRuc').value = billing.ruc || ''; $('#cRs').value = billing.razon_social || ''; $('#cDir').value = billing.direccion || '';
   $('#cSb').value = billing.serie_boleta || 'B002'; $('#cSf').value = billing.serie_factura || 'F002';
   $('#cIgv').value = billing.igv_type || 'gravado'; $('#cAmb').value = billing.ambiente || 'pruebas';
