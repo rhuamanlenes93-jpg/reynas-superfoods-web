@@ -74,11 +74,11 @@ function layout(){
   hero.style.setProperty('--fy', mobile ? -Math.round(H * 0.05) + 'px' : '0px');
   const visible = Math.min(1440, W/u) * 0.92;
   pieceEls.forEach(o => {
-    const sm = mobile && g0(o) !== 'corner', g = o._g, k = sm ? (g.layer === 'leaf' ? 0.6 : g.y < 100 ? 0.9 : 0.62) : 1, pull = sm ? 0.5 : 1;
+    const sm = mobile && g0(o) !== 'corner', g = o._g, k = sm ? (g.layer === 'leaf' ? 0.6 : g.y < 100 ? 1.05 : 0.62) : 1, pull = sm ? 0.5 : 1;
     const w = g.pw * k, h = g.ph * k; let cx = 720 + (g.x + g.pw/2 - 720) * pull; const cy = g.y + g.ph/2;
     const half = Math.min(720, W / u / 2) - 12, lim = Math.max(0, half - w / 2);
     if (g.layer === 'fruit') cx = Math.min(720 + lim, Math.max(720 - lim, cx));
-    Object.assign(o.style,{left:U(cx - w/2),top:U(cy - h/2),width:U(w),height:U(h),display:mobile && g.hm ? 'none' : ''});
+    Object.assign(o.style,{left:U(cx - w/2),top:U(cy - h/2),width:U(w),height:U(h),display:mobile && (g.hm || (g.layer === 'fruit' && g.y >= 100)) ? 'none' : ''});
   });
   const MW = mobile ? MAIN_W_M : MAIN_W, MB = mobile ? MAIN_BOTTOM_M : MAIN_BOTTOM;
   mainEls.forEach(el => { const mh = MW * el._m.h / el._m.w;

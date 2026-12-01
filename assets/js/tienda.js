@@ -422,3 +422,10 @@ navd.addEventListener('keydown', e => {
   else if (!e.shiftKey && document.activeElement === f[f.length-1]){ e.preventDefault(); f[0].focus(); }
 });
 matchMedia('(min-width:1101px) and (orientation:landscape)').addEventListener('change', m => { if (m.matches) setNav(false); });
+
+// misión y visión: abrir/cerrar al tocar
+document.addEventListener('click', e => {
+  const b = e.target.closest('.mv-tg'); if (!b) return;
+  const card = b.closest('.mv-card'), open = !card.classList.contains('open');
+  card.classList.toggle('open', open); b.setAttribute('aria-expanded', String(open));
+});

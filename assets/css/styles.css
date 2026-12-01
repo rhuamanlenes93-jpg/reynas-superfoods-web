@@ -850,3 +850,23 @@ html.navd-open{overflow:hidden}
 .pack .ph{background:#fff}
 .pack .ph img{object-fit:contain;padding:8px}
 @media (max-width:560px){.pack .ph{aspect-ratio:1/1}}
+
+/* misión y visión: plegables (toque en celular, pasar el puntero en PC) */
+.mv{align-items:start}
+.mv-card{padding:0}
+.mv-card h3{margin:0;font-size:clamp(22px,2.2vw,28px)}
+.mv-tg{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:20px clamp(22px,3vw,32px);font:inherit;color:inherit;text-align:left;cursor:pointer}
+.mv-tg svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;transition:transform .3s var(--ease)}
+.mv-tg:focus-visible{outline:2px solid var(--green);outline-offset:-4px;border-radius:inherit}
+.mv-bd{display:grid;grid-template-rows:0fr;transition:grid-template-rows .35s var(--ease)}
+.mv-bd>p{min-height:0;overflow:hidden;padding:0 clamp(22px,3vw,32px);margin:0}
+.mv-card.open .mv-bd{grid-template-rows:1fr}
+.mv-card.open .mv-bd>p{padding-bottom:22px}
+.mv-card.open .mv-tg svg{transform:rotate(180deg)}
+@media (hover:hover) and (pointer:fine){
+  .mv-card:hover .mv-bd,.mv-card:focus-within .mv-bd{grid-template-rows:1fr}
+  .mv-card:hover .mv-bd>p,.mv-card:focus-within .mv-bd>p{padding-bottom:22px}
+  .mv-card:hover .mv-tg svg,.mv-card:focus-within .mv-tg svg{transform:rotate(180deg)}
+}
+.mv-bd>p{transition:padding .35s var(--ease)}
+@media (prefers-reduced-motion:reduce){.mv-bd,.mv-bd>p,.mv-tg svg{transition:none}}
