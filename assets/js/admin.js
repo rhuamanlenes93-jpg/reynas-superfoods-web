@@ -683,7 +683,7 @@ $('#bCfg').addEventListener('submit', async e => {
   const ruc = $('#cRuc').value.trim(), sb_ = $('#cSb').value.trim().toUpperCase(), sf = $('#cSf').value.trim().toUpperCase();
   if (ruc && !/^(10|20)\d{9}$/.test(ruc)){ $('#cMsg').textContent = 'El RUC tiene 11 números y empieza con 10 o 20.'; return; }
   if (!/^B[A-Z0-9]{3}$/.test(sb_) || !/^F[A-Z0-9]{3}$/.test(sf)){ $('#cMsg').textContent = 'Las series tienen 4 caracteres: boletas empiezan con B (ej. B002) y facturas con F (ej. F002).'; return; }
-  const val = { ruc, razon_social: $('#cRs').value.trim(), direccion: $('#cDir').value.trim(), serie_boleta: sb_, serie_factura: sf, igv_type: $('#cIgv').value, ambiente: $('#cAmb').value };
+  const val = { ...billing, ruc, razon_social: $('#cRs').value.trim(), direccion: $('#cDir').value.trim(), serie_boleta: sb_, serie_factura: sf, igv_type: $('#cIgv').value, ambiente: $('#cAmb').value };
   try {
     await sb('/rest/v1/settings?on_conflict=key', { method:'POST', auth:true, prefer:'resolution=merge-duplicates,return=minimal', body:{ key:'billing', value: val } });
     billing = val; $('#cMsg').textContent = ''; aMsg('Datos de la empresa guardados.');
