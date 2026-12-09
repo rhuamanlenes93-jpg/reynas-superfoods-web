@@ -196,14 +196,14 @@ document.body.insertAdjacentHTML('beforeend', `
           <button class="btn ghost" type="button" id="pImgClear">Quitar foto</button>
           <p class="hint">Mejor una foto cuadrada con fondo blanco.</p></div>
         </div>
-        <label class="af">Nombre<input class="a-in" id="pName" required placeholder="Ej.: Maca negra"></label>
+        <label class="af">Nombre<input class="a-in" id="pName" required maxlength="120" placeholder="Ej.: Maca negra"></label>
         <label class="af">Categoría<select class="a-in" id="pGroup"></select></label>
-        <label class="af" id="pNewWrap" hidden>Nombre de la nueva categoría<input class="a-in" id="pNew" placeholder="Ej.: Condimentos en polvo"></label>
+        <label class="af" id="pNewWrap" hidden>Nombre de la nueva categoría<input class="a-in" id="pNew" maxlength="60" placeholder="Ej.: Condimentos en polvo"></label>
         <div class="grid2">
-          <label class="af">Presentación<input class="a-in" id="pSize" placeholder="Ej.: Saco de 25 kg"><small>Cómo se vende.</small></label>
+          <label class="af">Presentación<input class="a-in" id="pSize" maxlength="40" placeholder="Ej.: Saco de 25 kg"><small>Cómo se vende.</small></label>
           <label class="af">Precio (S/)<input class="a-in" id="pPrice" inputmode="decimal" placeholder="Ej.: 18.50"><small>Apenas lo escribas, se ve en la tienda. Vacío = no se muestra precio.</small></label>
         </div>
-        <label class="af">Descripción<textarea class="a-in" id="pDesc" rows="3" placeholder="Qué incluye, para qué sirve…"></textarea><small>Se ve en la ficha del producto y en los packs.</small></label>
+        <label class="af">Descripción<textarea class="a-in" id="pDesc" rows="3" maxlength="600" placeholder="Qué incluye, para qué sirve…"></textarea><small>Se ve en la ficha del producto y en los packs. Máximo 600 caracteres.</small></label>
         <label class="chk"><input type="checkbox" id="pVis" checked><span>Que se vea en la tienda</span></label>
         <p class="a-err" id="pErr" role="alert"></p>
       </div>
@@ -251,6 +251,28 @@ const CAT_C = COLORS;
 const catColor = g => CAT_C[g] || '#B9B1A0';
 const fmtDate = new Intl.DateTimeFormat('es-PE', { dateStyle: 'medium', timeStyle: 'short' });
 let msgT;
+// Traduce los errores técnicos (base de datos, red, fotos) a algo que la dueña entienda y pueda corregir.
+function friendly(err){
+  const m = String((err && err.message) || err || '');
+  const rules = [
+    [/failed to fetch|networkerror|load failed|network request failed/i, 'No hay conexión a internet. Revisa tu conexión y vuelve a intentarlo.'],
+    [/jwt|expired|invalid token|refresh token|not authenticated|error 401/i, 'Tu sesión venció. Toca “Salir”, vuelve a entrar al panel y repite el cambio.'],
+    [/row-level security|permission denied|error 403|42501/i, 'Tu cuenta no tiene permiso para hacer este cambio. Entra con la cuenta de administradora.'],
+    [/products_name_check/i, 'El nombre del producto debe tener entre 2 y 120 caracteres.'],
+    [/products_category_check/i, 'El nombre de la categoría debe tener entre 2 y 60 caracteres.'],
+    [/products_unit_check/i, 'La presentación puede tener como máximo 40 caracteres (ej.: “Bolsa de 1 kg”).'],
+    [/products_description_check/i, 'La descripción puede tener como máximo 600 caracteres. Acórtala un poco.'],
+    [/products_price_check/i, 'El precio no puede ser negativo.'],
+    [/numeric field overflow/i, 'El precio es demasiado alto. Revisa que esté bien escrito (ej.: 18.50).'],
+    [/maximum allowed size|payload too large|too large|error 413/i, 'La foto pesa demasiado (máximo 3 MB). Prueba con otra foto o tómale captura.'],
+    [/mime|invalid_mime|formato de imagen/i, 'Ese formato de foto no se acepta. Usa una foto JPG, PNG o WEBP.'],
+    [/duplicate key|already exists|error 409/i, 'Ya existe un registro igual. Revisa que no lo hayas guardado antes.'],
+    [/violates check constraint/i, 'Algún dato no cumple el formato. Revisa nombre, presentación, precio y descripción.'],
+    [/error 5\d\d|timeout|respuesta no válida/i, 'El servidor no respondió. Espera un minuto y vuelve a intentarlo.'],
+  ];
+  for (const [re, txt] of rules) if (re.test(m)) return txt;
+  return 'Algo salió mal. Vuelve a intentarlo; si sigue pasando, avísale a Jefferson' + (m ? ` (detalle: ${m})` : '') + '.';
+}
 function aMsg(t, kind = 'ok'){
   const m = $('#aMsg'); clearTimeout(msgT);
   if (!t){ m.hidden = true; return; }
@@ -332,7 +354,7 @@ async function renderAdmin(){
     aProducts = rows.map(r => fromRow(r, true)); aOrders = os; aInvoices = inv; aCart = ce; aComplaints = lr;
     billing = (st.find(s => s.key === 'billing') || {}).value || {};
     empresa = (st.find(s => s.key === 'empresa') || {}).value || {}; fillEmpresa();
-  } catch (err) { aMsg('No se pudo cargar el panel: ' + err.message, 'err'); }
+  } catch (err) { aMsg('No se pudo cargar el panel. ' + friendly(err), 'err'); }
   renderAll_();
   checkApi();
 }
@@ -381,7 +403,7 @@ document.addEventListener('click', async e => {
     const [row] = await sb(`/rest/v1/complaints?id=eq.${id}`, { method:'PATCH', auth:true, prefer:'return=representation', body:{ response: txt, status:'respondido', responded_at: new Date().toISOString() } });
     const c = aComplaints.find(x => x.id === id); if (c && row) Object.assign(c, row);
     renderComplaints(); aMsg('Respuesta guardada. Envíasela al cliente por correo o WhatsApp.');
-  } catch (ex) { aMsg('No se pudo guardar: ' + ex.message, 'err'); }
+  } catch (ex) { aMsg('No se pudo guardar. ' + friendly(ex), 'err'); }
   finally { b.disabled = false; }
 });
 /* ---------- inicio ---------- */
@@ -460,7 +482,7 @@ $('#eForm').addEventListener('submit', async e => {
     await sb('/rest/v1/settings?on_conflict=key', { method:'POST', auth:true, prefer:'resolution=merge-duplicates,return=minimal', body:{ key:'empresa', value: v } });
     empresa = v; msg(''); aMsg('Listo: los datos de tu empresa ya se ven en la página.');
     if (!billing.ruc && v.ruc){ billing = { ...billing, ruc: v.ruc, razon_social: billing.razon_social || v.razon_social || '', direccion: billing.direccion || v.direccion || '' }; }
-  } catch (err) { msg('No se pudo guardar: ' + err.message); }
+  } catch (err) { msg('No se pudo guardar. ' + friendly(err)); }
 });
 
 /* ---------- productos ---------- */
@@ -508,7 +530,7 @@ aList.addEventListener('click', async e => {
       await sb(`/rest/v1/products?id=eq.${p.id}`, { method:'DELETE', auth:true });
       delete cart[p.id]; saveC(); aProducts = aProducts.filter(x => x !== p); aRenderCats(); renderProducts(); renderHome(); aMsg(`“${p.name}” se eliminó.`);
     }
-  } catch (err) { aMsg('No se pudo guardar: ' + err.message, 'err'); }
+  } catch (err) { aMsg('No se pudo guardar. ' + friendly(err), 'err'); }
 });
 aQ.addEventListener('input', renderProducts);
 
@@ -542,7 +564,7 @@ $('#pImg').addEventListener('change', e => {
     let d = c.toDataURL('image/webp', 0.82); if (!d.startsWith('data:image/webp')) d = c.toDataURL('image/jpeg', 0.85);
     setFormImg(d); URL.revokeObjectURL(url);
   };
-  im.onerror = () => { $('#pErr').textContent = 'No se pudo leer esa imagen. Prueba con otra foto (JPG o PNG).'; URL.revokeObjectURL(url); };
+  im.onerror = () => { $('#pErr').textContent = 'No se pudo leer esa foto. Usa una foto JPG o PNG (las fotos HEIC de iPhone no sirven: envíatela por WhatsApp y descárgala, o tómale captura).'; URL.revokeObjectURL(url); };
   im.src = url;
 });
 $('#pImgClear').addEventListener('click', () => { $('#pImg').value = ''; setFormImg(''); });
@@ -552,10 +574,17 @@ $('#pForm').addEventListener('submit', async e => {
   e.preventDefault();
   const name = $('#pName').value.trim();
   let group = $('#pGroup').value; if (group === '__new') group = $('#pNew').value.trim();
-  const priceRaw = $('#pPrice').value.trim().replace(',', '.');
-  if (!name){ $('#pErr').textContent = 'Escribe el nombre del producto.'; $('#pName').focus(); return; }
-  if (!group){ $('#pErr').textContent = 'Escribe el nombre de la nueva categoría.'; $('#pNew').focus(); return; }
-  if (priceRaw !== '' && !(Number(priceRaw) >= 0)){ $('#pErr').textContent = 'El precio debe ser un número, por ejemplo 18.50'; $('#pPrice').focus(); return; }
+  const priceRaw = $('#pPrice').value.trim().replace(/^s\/\s*/i, '').replace(/\s/g, '').replace(',', '.');
+  const size = $('#pSize').value.trim(), desc = $('#pDesc').value.trim();
+  const bad = (msg, el) => { $('#pErr').textContent = msg; $(el).focus(); };
+  if (!name) return bad('Falta el nombre del producto. Escríbelo para poder publicarlo.', '#pName');
+  if (name.length < 2) return bad('El nombre es muy corto: escribe al menos 2 letras.', '#pName');
+  if (name.length > 120) return bad(`El nombre es muy largo (${name.length} caracteres). El máximo es 120.`, '#pName');
+  if (!group) return bad('Falta el nombre de la nueva categoría.', '#pNew');
+  if (group.length < 2 || group.length > 60) return bad('El nombre de la categoría debe tener entre 2 y 60 caracteres.', '#pNew');
+  if (size.length > 40) return bad(`La presentación es muy larga (${size.length} caracteres). El máximo es 40, por ejemplo “Bolsa de 1 kg”.`, '#pSize');
+  if (priceRaw !== '' && !/^\d{1,8}(\.\d{1,2})?$/.test(priceRaw)) return bad('El precio debe ser solo el número, con máximo 2 decimales. Ejemplo: 18.50 (sin “S/”).', '#pPrice');
+  if (desc.length > 600) return bad(`La descripción es muy larga (${desc.length} caracteres). El máximo es 600.`, '#pDesc');
   const btn = $('#pForm [type="submit"]'); btn.disabled = true; $('#pErr').textContent = 'Guardando…';
   try {
     let img = formImg;
@@ -565,13 +594,13 @@ $('#pForm').addEventListener('submit', async e => {
       await sb(`/storage/v1/object/productos/${path}`, { method:'POST', auth:true, raw:true, body: blob, headers:{ 'Content-Type': blob.type, 'x-upsert':'true' } });
       img = `${SB.supabaseUrl}/storage/v1/object/public/productos/${path}`;
     }
-    const row = { name, category: group, image_url: img || null, unit: $('#pSize').value.trim() || null, price: priceRaw === '' ? null : Number(priceRaw), description: $('#pDesc').value.trim() || null, active: $('#pVis').checked, show_price: true };
+    const row = { name, category: group, image_url: img || null, unit: size || null, price: priceRaw === '' ? null : Number(priceRaw), description: desc || null, active: $('#pVis').checked, show_price: true };
     if (editing) await sb(`/rest/v1/products?id=eq.${editing.id}`, { method:'PATCH', auth:true, body: row });
     else await sb('/rest/v1/products', { method:'POST', auth:true, prefer:'return=minimal', body: { ...row, sort: 999 } });
     $('#pErr').textContent = ''; aForm.hidden = true; editing = null;
     aProducts = (await sb('/rest/v1/products?select=*&order=sort.asc,name.asc', { auth:true })).map(r => fromRow(r, true));
     aRenderCats(); renderProducts(); renderHome(); aMsg(`“${name}” se guardó. Ya se ve en la tienda.`);
-  } catch (err) { $('#pErr').textContent = 'No se pudo guardar: ' + err.message; }
+  } catch (err) { $('#pErr').textContent = 'No se pudo guardar. ' + friendly(err); }
   finally { btn.disabled = false; }
 });
 
@@ -644,7 +673,7 @@ $('#tSave').addEventListener('click', async () => {
     up.forEach(r => { siteTexts[r.key] = r.value; }); del.forEach(k => { delete siteTexts[k]; });
     keys.forEach(k => delete tDraft[k]);
     applyTexts(); renderTexts(); aMsg(keys.length === 1 ? 'Listo: se guardó 1 texto. Ya se ve en la página.' : `Listo: se guardaron ${keys.length} textos. Ya se ven en la página.`);
-  } catch (err) { aMsg('No se pudo guardar: ' + err.message, 'err'); renderTexts(); }
+  } catch (err) { aMsg('No se pudo guardar. ' + friendly(err), 'err'); renderTexts(); }
   finally { $('#tSave').disabled = false; }
 });
 
@@ -693,7 +722,7 @@ $('#oList').addEventListener('click', async e => {
           aOrders = aOrders.filter(x => x !== o); renderOrders(); renderHome(); renderBillFrom();
         }
     }
-  } catch (err) { aMsg('No se pudo guardar: ' + err.message, 'err'); }
+  } catch (err) { aMsg('No se pudo guardar. ' + friendly(err), 'err'); }
 });
 
 /* ---------- facturación ---------- */
@@ -730,7 +759,7 @@ $('#bCfg').addEventListener('submit', async e => {
   try {
     await sb('/rest/v1/settings?on_conflict=key', { method:'POST', auth:true, prefer:'resolution=merge-duplicates,return=minimal', body:{ key:'billing', value: val } });
     billing = val; $('#cMsg').textContent = ''; aMsg('Datos de la empresa guardados.');
-  } catch (err) { $('#cMsg').textContent = 'No se pudo guardar: ' + err.message; }
+  } catch (err) { $('#cMsg').textContent = 'No se pudo guardar. ' + friendly(err); }
 });
 $('#bList').addEventListener('click', async e => {
   const b = e.target.closest('[data-iact]'); if (!b) return;
@@ -738,7 +767,7 @@ $('#bList').addEventListener('click', async e => {
   if (b.dataset.iact === 'send') return sendInvoice(inv);
   if (b.dataset.iact === 'del' && confirm('¿Borrar este borrador de comprobante?')){
     try { await sb(`/rest/v1/invoices?id=eq.${inv.id}`, { method:'DELETE', auth:true }); aInvoices = aInvoices.filter(i => i !== inv); renderBilling(); renderOrders(); }
-    catch (err) { aMsg('No se pudo borrar: ' + err.message, 'err'); }
+    catch (err) { aMsg('No se pudo borrar. ' + friendly(err), 'err'); }
   }
 });
 
@@ -814,7 +843,7 @@ $('#bForm').addEventListener('submit', async e => {
       items: ls, igv_type: billing.igv_type || 'gravado', subtotal, igv, total } });
     aInvoices.unshift(inv); bModal.hidden = true; err('');
     await sendInvoice(inv);
-  } catch (ex) { err('No se pudo guardar: ' + ex.message); }
+  } catch (ex) { err('No se pudo guardar. ' + friendly(ex)); }
   finally { $('#bGo').disabled = false; }
 });
 async function sendInvoice(inv){
@@ -831,6 +860,6 @@ async function sendInvoice(inv){
       inv.status = r.code === 'rechazado' ? 'rechazado' : 'error'; inv.message = r.message;
       aMsg('El facturador no la aceptó: ' + (r.message || 'revisa los datos e inténtalo otra vez.'), 'err');
     }
-  } catch (ex) { aMsg('No se pudo conectar con el facturador: ' + ex.message, 'err'); }
+  } catch (ex) { aMsg('No se pudo conectar con el facturador. ' + friendly(ex), 'err'); }
   renderBilling(); renderOrders(); renderHome();
 }
