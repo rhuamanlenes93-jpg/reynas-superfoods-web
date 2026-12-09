@@ -99,6 +99,18 @@ document.body.insertAdjacentHTML('beforeend', `
           </div>
           <div class="row-end"><span class="a-err" id="eMsg" role="status"></span><button class="btn pri" type="submit">Guardar datos</button></div>
         </form>
+        <div class="box qr-box" id="qrBox">
+          <img src="/assets/img/qr-reynassuperfoods.png" alt="Código QR de reynassuperfoods.com" width="150" height="150" loading="lazy">
+          <div>
+            <h3>Código QR de tu página</h3>
+            <p class="hint">Al escanearlo con la cámara del celular se abre <b>reynassuperfoods.com</b>. Úsalo en tus etiquetas, volantes, tarjetas, bolsas o en tu local.</p>
+            <div class="qr-btns">
+              <a class="btn pri" href="/assets/img/qr-reynassuperfoods.png" download="QR-Reynas-Superfoods.png">Descargar QR (imagen)</a>
+              <a class="btn sec" href="/assets/img/qr-reynassuperfoods.svg" download="QR-Reynas-Superfoods.svg">Descargar para imprenta</a>
+            </div>
+            <p class="hint qr-note">La imagen sirve para WhatsApp, redes y documentos. La versión “para imprenta” (SVG) se puede agrandar al tamaño que quieras sin perder calidad: pásasela a la imprenta.</p>
+          </div>
+        </div>
         <div class="box" id="lrBox">
           <div class="box-h"><div><h3>Libro de Reclamaciones</h3><p class="hint">Reclamos y quejas que los clientes registran en la página. Por ley debes responder en un máximo de 15 días hábiles.</p></div></div>
           <div id="lrList"><p class="hint">Cargando…</p></div>

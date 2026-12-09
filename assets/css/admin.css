@@ -336,3 +336,11 @@ select.a-in{padding-right:34px}
 .lr-tag.late{background:#FCE3DF;color:#9B2C1D}
 .lr-tag.ok{background:#E3F2DE;color:#2E6B2A}
 @media (max-width:600px){.lr-item dl{grid-template-columns:minmax(0,1fr)}}
+
+/* Código QR de la página (Inicio) */
+.qr-box{display:flex;gap:22px;align-items:center}
+.qr-box img{flex:none;width:150px;height:150px;border:1px solid var(--line);border-radius:14px;padding:6px;background:#fff}
+.qr-btns{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0 6px}
+.qr-btns .btn{text-decoration:none}
+.qr-note{font-size:13px}
+@media (max-width:640px){.qr-box{flex-direction:column;align-items:flex-start}}
