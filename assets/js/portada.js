@@ -222,3 +222,15 @@ layout();
 /* si se muestra la bienvenida, la portada entra justo cuando se levanta la cortina */
 const SPLASH_MS = (!document.documentElement.classList.contains('seen') && !RM.matches) ? 2100 : 0;
 (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() => setTimeout(reveal, SPLASH_MS));
+
+/* Correo del pie: muchas computadoras no tienen programa de correo y "mailto" no abre nada.
+   Por eso, al tocarlo se copia la dirección (aparece "Correo copiado") y además se intenta abrir el correo. */
+document.addEventListener('click', e => {
+  const a = e.target.closest('a.f-mail[data-mail]'); if (!a) return;
+  const mail = a.dataset.mail;
+  if (navigator.clipboard && window.isSecureContext){
+    navigator.clipboard.writeText(mail).then(() => {
+      a.classList.add('copied'); clearTimeout(a._t); a._t = setTimeout(() => a.classList.remove('copied'), 2500);
+    }).catch(() => {});
+  }
+});
