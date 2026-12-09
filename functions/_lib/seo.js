@@ -111,7 +111,7 @@ ${jsonld.map(j => `<script type="application/ld+json">${JSON.stringify(j).replac
 <footer class="pg-foot"><div class="pg-wrap">
   <div class="pg-fcols">
     <div><b>${SITE}</b><p>Harinas, superalimentos y extractos en polvo. Venta por mayor y menor, envíos a todo Lima y provincias.</p></div>
-    <div><b>Contacto</b><p><a href="https://wa.me/${WA}" rel="noopener">WhatsApp +51 918 515 262</a><br><a href="https://wa.me/51992595837" rel="noopener">WhatsApp +51 992 595 837</a>${e.correo ? `<br><a href="mailto:${esc(e.correo)}">${esc(e.correo)}</a>` : ''}${e.horario ? `<br>${esc(e.horario)}` : ''}</p></div>
+    <div><b>Contacto</b><p><a href="https://wa.me/${WA}" rel="noopener">WhatsApp +51 918 515 262</a><br><a href="https://wa.me/51992595837" rel="noopener">WhatsApp +51 992 595 837</a><br><a href="mailto:ventas@reynassuperfoods.com">ventas@reynassuperfoods.com</a>${e.horario ? `<br>${esc(e.horario)}` : ''}</p></div>
     <div><b>Ayuda</b><p><a href="/libro-de-reclamaciones" class="pg-libro">Libro de Reclamaciones</a><br><a href="/privacidad">Política de privacidad</a><br><a href="/terminos">Términos, envíos y devoluciones</a></p></div>
   </div>
   <p class="pg-legal">${legal}</p>

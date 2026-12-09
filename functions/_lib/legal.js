@@ -37,8 +37,7 @@ const opt = (v, t, cur) => `<option value="${v}"${cur === v ? ' selected' : ''}>
 export function libroPage({ origin, data, values = {}, error = '' }){
   const d = emp(data.empresa);
   const v = k => esc(values[k] || '');
-  const ext = d.libro
-    ? `<p class="pg-libro-alt">También puedes usar el <a href="${esc(d.libro)}" rel="noopener" target="_blank">Libro de Reclamaciones de Indecopi</a>.</p>` : '';
+  const ext = '';
   const body = `<article class="pg-doc pg-lr">
 <h1>Libro de Reclamaciones</h1>
 <p class="pg-upd">Conforme a lo establecido en el Código de Protección y Defensa del Consumidor, este establecimiento cuenta con un Libro de Reclamaciones virtual a tu disposición.</p>

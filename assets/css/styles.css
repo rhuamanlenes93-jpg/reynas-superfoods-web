@@ -873,3 +873,5 @@ html.navd-open{overflow:hidden}
 /* misión y visión: sin inclinación ni salto al pasar el puntero, solo se despliega */
 .mv-card,.mv-card:hover,.mv-card:active{scale:1;box-shadow:none;--px:0;--py:0}
 .mv-card::after{display:none}
+.foot .f-mail svg{stroke:currentColor}
+.foot .f-mail{overflow-wrap:anywhere;font-weight:500}

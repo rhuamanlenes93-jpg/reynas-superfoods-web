@@ -95,7 +95,6 @@ document.body.insertAdjacentHTML('beforeend', `
             <label class="af">Horario de atención<input class="a-in" id="eHor" placeholder="Lunes a sábado, 9 a. m. a 6 p. m."></label>
             <label class="af">¿A dónde envían?<input class="a-in" id="eZona" placeholder="Lima y provincias"></label>
             <label class="af">Días para avisar de un producto dañado<input class="a-in" id="eDias" inputmode="numeric" maxlength="2" placeholder="7"></label>
-            <label class="af span2">Enlace de tu Libro de Reclamaciones (Indecopi)<input class="a-in" id="eLibro" type="url" placeholder="https://consumidor.indecopi.gob.pe/tulibro/…"><small>Opcional: la página ya tiene su propio Libro de Reclamaciones. Si también tienes uno en Indecopi, pega aquí el enlace.</small></label>
             <label class="af span2">Página de Facebook<input class="a-in" id="eFb" type="url" placeholder="https://www.facebook.com/…"></label>
           </div>
           <div class="row-end"><span class="a-err" id="eMsg" role="status"></span><button class="btn pri" type="submit">Guardar datos</button></div>
@@ -468,15 +467,17 @@ function renderHome(){
 }
 
 /* ---------- datos de la empresa ---------- */
-const EF = { eRs:'razon_social', eRuc:'ruc', eDir:'direccion', eMail:'correo', eHor:'horario', eZona:'zona', eDias:'dias_cambio', eLibro:'libro_url', eFb:'facebook_url' };
+const EF = { eRs:'razon_social', eRuc:'ruc', eDir:'direccion', eMail:'correo', eHor:'horario', eZona:'zona', eDias:'dias_cambio', eFb:'facebook_url' };
 function fillEmpresa(){ Object.entries(EF).forEach(([id, k]) => { $('#' + id).value = empresa[k] || ''; }); }
 $('#eForm').addEventListener('submit', async e => {
   e.preventDefault();
-  const v = {}; Object.entries(EF).forEach(([id, k]) => { const x = $('#' + id).value.trim(); if (x) v[k] = x; });
+  // se parte de lo guardado para no perder otros datos (p. ej. medios de pago); lo vacío se borra
+  const v = { ...empresa }; delete v.libro_url;
+  Object.entries(EF).forEach(([id, k]) => { const x = $('#' + id).value.trim(); if (x) v[k] = x; else delete v[k]; });
   const msg = m => { $('#eMsg').textContent = m; };
   if (v.ruc && !/^(10|20)\d{9}$/.test(v.ruc)) return msg('El RUC tiene 11 números y empieza con 10 o 20.');
   if (v.dias_cambio && !/^\d{1,2}$/.test(v.dias_cambio)) return msg('Escribe solo el número de días, por ejemplo 7.');
-  for (const k of ['libro_url', 'facebook_url']) if (v[k] && !/^https:\/\//.test(v[k])) return msg('Los enlaces deben empezar con https://');
+  for (const k of ['facebook_url']) if (v[k] && !/^https:\/\//.test(v[k])) return msg('Los enlaces deben empezar con https://');
   msg('Guardando…');
   try {
     await sb('/rest/v1/settings?on_conflict=key', { method:'POST', auth:true, prefer:'resolution=merge-duplicates,return=minimal', body:{ key:'empresa', value: v } });
