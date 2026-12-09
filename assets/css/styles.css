@@ -874,7 +874,8 @@ html.navd-open{overflow:hidden}
 .mv-card,.mv-card:hover,.mv-card:active{scale:1;box-shadow:none;--px:0;--py:0}
 .mv-card::after{display:none}
 .foot .f-mail svg{stroke:currentColor}
-.foot .f-mail{position:relative;align-items:center;font-size:.9em;font-weight:500;letter-spacing:.01em;opacity:.95}
-.foot .f-mail span{overflow-wrap:normal;word-break:normal}
+.foot .f-mail{position:relative;align-items:center;font-size:.84em;font-weight:500;opacity:.95;white-space:nowrap}
+.foot .f-mail span{white-space:nowrap}
 .foot .f-mail:hover span{text-decoration:underline;text-underline-offset:3px}
 .foot .f-mail.copied::after{content:"Correo copiado";position:absolute;left:24px;top:calc(100% + 6px);background:#fff;color:#1d3b26;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.18)}
+@media (max-width:380px){.foot .f-mail{font-size:.78em}}
