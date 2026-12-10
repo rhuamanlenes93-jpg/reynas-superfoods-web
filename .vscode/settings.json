@@ -1,0 +1,6 @@
+{
+  // emitir-comprobante.ts corre en Deno (Supabase Edge Functions), no en Node:
+  // así VS Code entiende Deno.env, Deno.serve y los import por URL.
+  "deno.enablePaths": ["emitir-comprobante.ts"],
+  "deno.lint": true
+}

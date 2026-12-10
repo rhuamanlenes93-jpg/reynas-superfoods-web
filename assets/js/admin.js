@@ -788,8 +788,10 @@ $('#bList').addEventListener('click', async e => {
 let billOrder = null;
 const bType = () => $('#bForm').querySelector('[name="bType"]:checked').value;
 function setDocOptions(){
-  const fac = bType() === 'factura';
+  const fac = bType() === 'factura', prev = $('#bDocT').value; // se conserva lo que eligió (antes volvía siempre a DNI)
   $('#bDocT').innerHTML = fac ? '<option value="ruc">RUC</option>' : '<option value="dni">DNI</option><option value="ce">Carné de extranjería</option><option value="ninguno">Sin documento</option>';
+  if ([...$('#bDocT').options].some(o => o.value === prev)) $('#bDocT').value = prev;
+  if ($('#bDocT').value === 'ninguno') $('#bDoc').value = '';
   $('#bNameL').textContent = fac ? 'Razón social' : 'Nombre completo'; $('#bAddrW').hidden = !fac;
   $('#bDoc').disabled = $('#bDocT').value === 'ninguno'; $('#bGo').textContent = fac ? 'Emitir factura' : 'Emitir boleta';
   $('#bTitle').textContent = (fac ? 'Emitir factura' : 'Emitir boleta') + (billOrder ? ` · pedido ${oCode(billOrder)}` : '');

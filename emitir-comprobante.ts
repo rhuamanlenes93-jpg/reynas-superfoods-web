@@ -8,12 +8,18 @@
 //   FACTUS_URL     dirección base del agente, p. ej. https://factus.reynassuperfoods.com/v1.0.0/
 //   FACTUS_TOKEN   clave que pide el proxy delante del agente (se envía como "Authorization: Bearer")
 //   CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET  (opcional) si el agente está detrás de Cloudflare Access
-// Mientras FACTUS_URL no exista, la función responde { ok:false, code:'sin_api' }
+// Modo S3 (el que pidió Phuyusoft): con FACTUS_MODE=s3 el comprobante se deja como archivo en su bucket
+//   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY  credenciales que solo permiten ESCRIBIR en inbox/
+//   FACTUS_S3_BUCKET  phuyusoft-reynas-ecommerce   ·   FACTUS_S3_REGION (us-east-1 por defecto)
+//   Su proceso revisa inbox/ cada minuto y emite. Un archivo por intento; reintento = mismo número con -r2, -r3…
+//   El estado se confirma después con la API de Factus (pendiente de que nos pasen la URL).
+// Mientras FACTUS_URL no exista (y no esté el modo S3), la función responde { ok:false, code:'sin_api' }
 // y el comprobante queda "pendiente" para emitirse después desde el panel.
 //
 // Solo la usan administradores: se revisa el usuario en la tabla public.admins.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
+import { AwsClient } from 'https://esm.sh/aws4fetch@1.0.20';
 
 const allowed = (origin: string) =>
   /^https:\/\/([a-z0-9-]+\.)?reynasuperfoods\.pages\.dev$/.test(origin) ||
@@ -49,7 +55,8 @@ Deno.serve(async (req) => {
   let body: any = {};
   try { body = await req.json(); } catch { /* sin cuerpo */ }
   const base = (Deno.env.get('FACTUS_URL') || '').replace(/\/?$/, '/');
-  if (body.action === 'estado') return json({ ok: true, configurado: base !== '/' });
+  const s3 = (Deno.env.get('FACTUS_MODE') || '').toLowerCase() === 's3';
+  if (body.action === 'estado') return json({ ok: true, configurado: base !== '/' || s3, modo: s3 ? 's3' : 'api' });
 
   const invoiceId = Number(body.invoice_id);
   if (!invoiceId) return json({ ok: false, message: 'Falta invoice_id' }, 400);
@@ -61,7 +68,7 @@ Deno.serve(async (req) => {
   const billing = st?.value || {};
 
   // 2) ¿Ya está conectado el agente?
-  if (base === '/') {
+  if (base === '/' && !s3) {
     await db.from('invoices').update({ message: 'Esperando la conexión con el agente de facturación.' }).eq('id', inv.id);
     return json({ ok: false, code: 'sin_api', message: 'La facturación se activará cuando el agente Factus esté conectado.' });
   }
@@ -76,7 +83,42 @@ Deno.serve(async (req) => {
     await db.from('invoices').update({ series, number }).eq('id', inv.id);
   }
 
-  // 4) Enviar al agente
+  // 4a) Modo S3: dejar el archivo en el bucket de Phuyusoft
+  if (s3) {
+    const prev = inv.pse_response && typeof inv.pse_response === 'object' ? inv.pse_response : {};
+    if (prev.s3_file && !body.reintentar) {
+      return json({ ok: false, code: 'enviado', message: `Ya se envió (${prev.s3_file}). Espera la confirmación de Factus antes de reintentar.` });
+    }
+    const attempt = prev.s3_file ? Number(prev.attempt || 1) + 1 : 1;
+    const tipo = inv.doc_type === 'factura' ? '01' : '03';
+    const file = `${billing.ruc}-${tipo}-${series}-${number}${attempt > 1 ? `-r${attempt}` : ''}.yaml`;
+    if (!/^[A-Za-z0-9._-]{1,120}\.yaml$/.test(file)) return json({ ok: false, code: 'error', message: 'Nombre de archivo inválido.' }, 500);
+    // Mismo comprobante que ya se probó con el agente, escrito en YAML como el manual de Factus (ISO-8859-1)
+    const content = latin1(toFactusYaml(buildFactusPayload({ ...inv, series, number }, billing)));
+    if (content.length > 64 * 1024) return json({ ok: false, code: 'error', message: 'El comprobante supera 64 KB.' }, 400);
+    try {
+      const aws = new AwsClient({ accessKeyId: Deno.env.get('AWS_ACCESS_KEY_ID')!, secretAccessKey: Deno.env.get('AWS_SECRET_ACCESS_KEY')!, region: Deno.env.get('FACTUS_S3_REGION') || 'us-east-1', service: 's3' });
+      const bucket = Deno.env.get('FACTUS_S3_BUCKET')!, region = Deno.env.get('FACTUS_S3_REGION') || 'us-east-1';
+      const url = `https://${bucket}.s3.${region}.amazonaws.com/inbox/${encodeURIComponent(file)}`;
+      const res = await aws.fetch(url, { method: 'PUT', body: content, headers: { 'Content-Type': 'application/x-yaml; charset=iso-8859-1' } });
+      if (!res.ok) {
+        const t = (await res.text()).slice(0, 300);
+        await db.from('invoices').update({ status: 'error', message: `No se pudo dejar el archivo (${res.status}).`, pse_response: { ...prev, s3_error: t } }).eq('id', inv.id);
+        return json({ ok: false, code: 'error', message: `El servidor de facturación no aceptó el archivo (${res.status}).` }, 502);
+      }
+      const sent_at = new Date().toISOString();
+      const { data: saved } = await db.from('invoices').update({
+        status: 'pendiente', message: `Enviado a Factus (${file}). Se confirma en unos minutos.`,
+        pse_response: { ...prev, s3_file: file, attempt, sent_at },
+      }).eq('id', inv.id).select().single();
+      return json({ ok: false, code: 'enviado', message: 'Comprobante enviado. Factus lo emite en 1 a 5 minutos.', invoice: saved });
+    } catch (err) {
+      await db.from('invoices').update({ status: 'error', message: String(err).slice(0, 300) }).eq('id', inv.id);
+      return json({ ok: false, code: 'error', message: 'No se pudo conectar con el servidor de facturación.' }, 502);
+    }
+  }
+
+  // 4b) Envío directo al agente (modo API)
   try {
     const payload = { Comprobante: buildFactusPayload({ ...inv, series, number }, billing) };
     const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8' };
@@ -184,6 +226,50 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
     },
     'propiedades-adicionales': [{ id: '1000', valor: montoEnLetras(total), nombre: 'MONTO EN LETRAS' }],
   };
+}
+
+// ---------------------------------------------------------------------------
+// YAML para la carpeta inbox/ (Documento de Integración Factus, cap. 3.2 y 4):
+// claves en la raíz (tipo-comprobante, serie-correlativo, emisor, cliente, items…),
+// textos entre comillas simples y, en razon-social / direccion / descripcion, un "|" antes del valor.
+// ---------------------------------------------------------------------------
+const PIPE_KEYS = new Set(['razon-social', 'direccion', 'descripcion', 'direccion-partida', 'direccion-llegada']);
+const q = (v: string) => `'${String(v).replace(/'/g, "''")}'`;
+// deno-lint-ignore no-explicit-any
+function yamlValue(key: string, v: any, ind: string): string {
+  if (typeof v === 'number') return ' ' + (Number.isInteger(v) ? String(v) : String(r2(v)));
+  if (typeof v === 'boolean') return ' ' + (v ? 'true' : 'false');
+  const t = String(v ?? '').replace(/[\r\n]+/g, ' ');
+  return PIPE_KEYS.has(key) ? ` |\n${ind}  ${q(t)}` : ' ' + q(t);
+}
+// deno-lint-ignore no-explicit-any
+export function toFactusYaml(o: any, ind = ''): string {
+  let out = '';
+  for (const [k, v] of Object.entries(o)) {
+    if (v === undefined || v === null) continue;
+    if (Array.isArray(v)) {
+      out += `${ind}${k}:\n`;
+      for (const it of v) {
+        const body = toFactusYaml(it, ind + '    ').split('\n').filter(Boolean);
+        out += `${ind}  - ${body[0].trimStart()}\n` + body.slice(1).map((l) => l + '\n').join('');
+      }
+    } else if (typeof v === 'object') {
+      out += `${ind}${k}:\n` + toFactusYaml(v, ind + '  ');
+    } else {
+      out += `${ind}${k}:${yamlValue(k, v, ind)}\n`;
+    }
+  }
+  return out;
+}
+// Factus pide ASCII o ISO-8859-1: se convierte cada letra a un byte (lo que no entra se cambia por su letra simple)
+export function latin1(text: string): Uint8Array {
+  const t = text.normalize('NFC').replace(/[\u2018\u2019]/g, "''").replace(/[\u201C\u201D]/g, '"').replace(/[\u2013\u2014]/g, '-');
+  const out = new Uint8Array(t.length);
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    out[i] = c < 256 ? c : (t[i].normalize('NFD').charCodeAt(0) < 128 ? t[i].normalize('NFD').charCodeAt(0) : 63);
+  }
+  return out;
 }
 
 // Respuesta del agente: { respuesta: { codigoError, mensajeError, hash, archivoXML, ... } }
