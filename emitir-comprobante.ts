@@ -62,6 +62,13 @@ Deno.serve(async (req) => {
   if (!invoiceId) return json({ ok: false, message: 'Falta invoice_id' }, 400);
   const { data: inv } = await db.from('invoices').select('*').eq('id', invoiceId).maybeSingle();
   if (!inv) return json({ ok: false, message: 'Comprobante no encontrado' }, 404);
+
+  // PDF oficial desde la API del portal de Factus (token -> v2/resultado -> v2/pdf/{uuid})
+  if (body.action === 'pdf') {
+    const { data: stp } = await db.from('settings').select('value').eq('key', 'billing').maybeSingle();
+    const r = await factusPortalPdf(inv, stp?.value || {});
+    return r.ok ? json({ ok: true, pdf: r.pdf, file: r.file }) : json({ ok: false, code: r.code, message: r.message });
+  }
   if (inv.status === 'aceptado') return json({ ok: true, invoice: inv });
 
   const { data: st } = await db.from('settings').select('value').eq('key', 'billing').maybeSingle();
@@ -270,6 +277,72 @@ export function latin1(text: string): Uint8Array {
     out[i] = c < 256 ? c : (t[i].normalize('NFD').charCodeAt(0) < 128 ? t[i].normalize('NFD').charCodeAt(0) : 63);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// PDF desde la API del portal de Factus (mismo flujo que el ejemplo de Phuyusoft)
+//   FACTUS_API_URL          dirección base de la API del portal (sin barra final)
+//   FACTUS_PORTAL_USER      usuario del portal (se antepone el RUC si no lo trae: 20610672435-usuario)
+//   FACTUS_PORTAL_PASSWORD  contraseña de ese usuario
+// ---------------------------------------------------------------------------
+// deno-lint-ignore no-explicit-any
+function findUuid(o: any): string | null {
+  const re = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!o || typeof o !== 'object') return null;
+  for (const [k, v] of Object.entries(o)) {
+    if (typeof v === 'string' && /uuid|^id$/i.test(k) && re.test(v.trim())) return v.trim();
+  }
+  for (const v of Object.values(o)) { const u = findUuid(v); if (u) return u; }
+  return null;
+}
+// deno-lint-ignore no-explicit-any
+async function factusPortalPdf(inv: any, billing: any): Promise<{ ok: boolean; pdf?: string; file?: string; code?: string; message?: string }> {
+  const api = (Deno.env.get('FACTUS_API_URL') || '').replace(/\/+$/, '');
+  let user = (Deno.env.get('FACTUS_PORTAL_USER') || '').trim();
+  const pass = Deno.env.get('FACTUS_PORTAL_PASSWORD') || '';
+  if (!api || !user || !pass) return { ok: false, code: 'sin_portal', message: 'La descarga directa del PDF aún no está configurada.' };
+  if (inv.status !== 'aceptado' || !inv.series || !inv.number) return { ok: false, code: 'error', message: 'Este comprobante todavía no está emitido.' };
+  const ruc = String(billing.ruc || '');
+  if (!/^[0-9]{11}$/.test(ruc)) return { ok: false, code: 'error', message: 'Falta el RUC en los datos de la empresa.' };
+  if (!/^[0-9]{11}-./.test(user)) user = `${ruc}-${user}`;
+  const form = (o: Record<string, string>) => new URLSearchParams(o).toString();
+  const FORM = { 'Content-Type': 'application/x-www-form-urlencoded' };
+  try {
+    // 1) token
+    const t = await fetch(`${api}/oauth/token`, { method: 'POST', headers: FORM, signal: AbortSignal.timeout(20000),
+      body: form({ grant_type: 'password', username: user, password: pass, client_id: 'factusApiWebApp_clientID', client_secret: 'factus_apiPASSWORD' }) });
+    if (t.status !== 200) return { ok: false, code: 'error', message: `El portal de Factus no aceptó el usuario (${t.status}).` };
+    const token = String((await t.json().catch(() => ({})))?.access_token || '').trim();
+    if (!token || /\s/.test(token)) return { ok: false, code: 'error', message: 'El portal de Factus no devolvió un acceso válido.' };
+    const auth = { Authorization: `Bearer ${token}` };
+    // 2) uuid del comprobante (rucCliente = documento del cliente; si no hay o da 404, el RUC del emisor)
+    const tipo = inv.doc_type === 'factura' ? '01' : '03';
+    const serie = `${inv.series}-${Number(inv.number)}`;
+    const d = new Date(new Date(inv.issued_at || inv.created_at).getTime() - 5 * 3600 * 1000).toISOString().slice(0, 10);
+    const fecha = `${d.slice(8, 10)}-${d.slice(5, 7)}-${d.slice(0, 4)}`;
+    const monto = Number(inv.total).toFixed(2);
+    const cli = String(inv.customer_doc || '').replace(/\D/g, '');
+    const cands = [/^([0-9]{8}|[0-9]{11})$/.test(cli) ? cli : '', ruc].filter((v, i, a) => v && a.indexOf(v) === i);
+    let uuid: string | null = null, last = 0;
+    for (const rc of cands) {
+      const r = await fetch(`${api}/v2/resultado`, { method: 'POST', headers: { ...FORM, ...auth }, signal: AbortSignal.timeout(20000),
+        body: form({ tipoComprobante: tipo, rucCliente: rc, fechaComprobante: fecha, serieCorrelativo: serie, montoTotal: monto }) });
+      last = r.status;
+      if (r.status === 200) { uuid = findUuid(await r.json().catch(() => null)); break; }
+      if (r.status !== 404) break;
+    }
+    if (!uuid) return { ok: false, code: 'no_encontrado', message: last === 404 ? 'Factus todavía no tiene este comprobante en el portal. Inténtalo en unos minutos.' : `No se encontró el comprobante en el portal (${last}).` };
+    // 3) PDF (POST con cuerpo vacío; si no, GET)
+    let p = await fetch(`${api}/v2/pdf/${uuid}`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json', Accept: '*/*' }, body: '', signal: AbortSignal.timeout(30000) });
+    if (p.status !== 200) p = await fetch(`${api}/v2/pdf/${uuid}`, { headers: { ...auth, Accept: 'application/pdf' }, signal: AbortSignal.timeout(30000) });
+    if (p.status !== 200) return { ok: false, code: 'error', message: `El portal no entregó el PDF (${p.status}).` };
+    const bytes = new Uint8Array(await p.arrayBuffer());
+    if (bytes.length < 100 || String.fromCharCode(...bytes.slice(0, 4)) !== '%PDF') return { ok: false, code: 'error', message: 'La respuesta del portal no es un PDF.' };
+    let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { ok: true, pdf: btoa(bin), file: `${ruc}-${tipo}-${serie}.pdf` };
+  } catch (_e) {
+    return { ok: false, code: 'error', message: 'No se pudo conectar con el portal de Factus.' };
+  }
 }
 
 // Respuesta del agente: { respuesta: { codigoError, mensajeError, hash, archivoXML, ... } }

@@ -716,7 +716,7 @@ function renderOrders(){
       ${o.customer_note ? `<p class="onote">Nota del cliente: ${esc(o.customer_note)}</p>` : ''}
       <footer>
         <span class="otot">${t !== null ? `Total de productos: <b>${money(t)}</b>` : ''}</span>
-        <div class="aacts">${inv && inv.pdf_url ? `<a class="btn sec sm" href="${esc(inv.pdf_url)}" target="_blank" rel="noopener">Ver boleta ${esc((inv.series || '') + '-' + (inv.number || ''))}</a>` : ''}<button class="btn icon" type="button" data-oact="copy" title="Copiar el pedido" aria-label="Copiar el pedido">${ico('txt')}</button><button class="btn icon dan" type="button" data-oact="del" title="Eliminar del historial" aria-label="Eliminar del historial">${ico('trash')}</button></div>
+        <div class="aacts">${pdfBtn(inv, `Ver boleta ${(inv && inv.series) || ''}-${(inv && inv.number) || ''}`)}<button class="btn icon" type="button" data-oact="copy" title="Copiar el pedido" aria-label="Copiar el pedido">${ico('txt')}</button><button class="btn icon dan" type="button" data-oact="del" title="Eliminar del historial" aria-label="Eliminar del historial">${ico('trash')}</button></div>
       </footer>
     </article>`;
   }).join('');
@@ -746,6 +746,28 @@ async function checkApi(){
   catch { apiReady = false; }
   renderHome(); if (view === 'bill') renderBilling();
 }
+// PDF de un comprobante: el PDF oficial (con logo) se descarga desde la API del portal de Factus a través de la función.
+const portalNum = i => `${i.series}-${Number(i.number)}`;
+function pdfBtn(i, label = 'PDF'){
+  if (!i || !i.series || !i.number || i.status !== 'aceptado') return '';
+  return `<button class="btn sec sm" type="button" data-ipdf="${i.id}">${esc(label)}</button>`;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-ipdf]'); if (!b) return;
+  const inv = aInvoices.find(x => String(x.id) === b.dataset.ipdf); if (!inv) return;
+  const txt = b.textContent; b.disabled = true; b.textContent = 'Descargando…';
+  try {
+    const r = await sb('/functions/v1/emitir-comprobante', { method:'POST', auth:true, body:{ action:'pdf', invoice_id: inv.id } });
+    if (!r || !r.ok || !r.pdf) return aMsg('No se pudo descargar el PDF. ' + ((r && r.message) || 'Inténtalo otra vez en unos minutos.'), 'err');
+    const bin = atob(r.pdf), arr = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+    const url = URL.createObjectURL(new Blob([arr], { type:'application/pdf' }));
+    const a = document.createElement('a'); a.href = url; a.download = r.file || (portalNum(inv) + '.pdf'); document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    aMsg(`Listo: se descargó el PDF de ${portalNum(inv)}.`);
+  } catch (err) { aMsg('No se pudo descargar el PDF. ' + friendly(err), 'err'); }
+  finally { b.disabled = false; b.textContent = txt; }
+});
 function renderBilling(){
   const filled = billing.ruc && billing.razon_social;
   $('#bApi').className = 'box api ' + (apiReady ? 'on' : 'off');
@@ -760,7 +782,7 @@ function renderBilling(){
   box.innerHTML = `<div class="tbl"><div class="tr th"><span>Fecha</span><span>Comprobante</span><span>Cliente</span><span>Total</span><span>Estado</span><span></span></div>${aInvoices.map(i => {
     const [lab, col] = INV_ST[i.status] || [i.status, 'grey'];
     const num = i.number ? `${i.series}-${i.number}` : (i.doc_type === 'factura' ? 'Factura' : 'Boleta') + ' (sin número)';
-    return `<div class="tr" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${i.doc_type === 'factura' ? 'Factura' : 'Boleta'}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span></span><span class="aacts">${i.pdf_url ? `<a class="btn sec sm" href="${esc(i.pdf_url)}" target="_blank" rel="noopener">PDF</a>` : ''}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button><button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>` : ''}</span></div>`;
+    return `<div class="tr" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${i.doc_type === 'factura' ? 'Factura' : 'Boleta'}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span></span><span class="aacts">${pdfBtn(i)}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button><button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>` : ''}</span></div>`;
   }).join('')}</div>`;
 }
 $('#bCfg').addEventListener('submit', async e => {
