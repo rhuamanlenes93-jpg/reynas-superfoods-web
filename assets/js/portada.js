@@ -19,6 +19,7 @@ const SLIDES = [
 const LEAVES = []; // sin hojas sueltas: cada fruta trae su propia hoja
 SLIDES.forEach(s => { s.pieces = LEAVES.concat(s.pieces); });
 const MAIN_W = 840, MAIN_BOTTOM = 762, MAIN_W_M = 570, MAIN_BOTTOM_M = 800;
+const TAG_BOTTOM_M = 116, TAG_H_M = 48; // frase de la portada en celular: distancia al borde de abajo y alto aprox. (igual que en styles.css)
 const SHADOWS = [[200,722,240,26],[720,754,640,38],[1320,815,220,22],[1090,766,260,26]];
 const LAYERS = ['word','shadow','leaf','bottle','fruit','corner'];
 const FACT = {word:.40, shadow:.30, leaf:.2, bottle:.15, fruit:.55, corner:.75};
@@ -80,7 +81,12 @@ function layout(){
     if (g.layer === 'fruit') cx = Math.min(720 + lim, Math.max(720 - lim, cx));
     Object.assign(o.style,{left:U(cx - w/2),top:U(cy - h/2),width:U(w),height:U(h),display:mobile && (g.hm || (g.layer === 'fruit' && g.y >= 100)) ? 'none' : ''});
   });
-  const MW = mobile ? MAIN_W_M : MAIN_W, MB = mobile ? MAIN_BOTTOM_M : MAIN_BOTTOM;
+  const MW = mobile ? MAIN_W_M : MAIN_W; let MB = mobile ? MAIN_BOTTOM_M : MAIN_BOTTOM;
+  if (mobile){ // en celular la harina termina siempre por encima de la frase, sin taparla
+    const frameTop = H / 2 - 450 * u - Math.round(H * 0.05);
+    const tagTop = H - TAG_BOTTOM_M - TAG_H_M;
+    MB = Math.min(MB, (tagTop - 14 - frameTop) / u);
+  }
   mainEls.forEach(el => { const mh = MW * el._m.h / el._m.w;
     Object.assign(el.style,{left:U(720-MW/2),top:U(MB-mh),width:U(MW),height:U(mh)}); });
   slides.forEach(s => {
