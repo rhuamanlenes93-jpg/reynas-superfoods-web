@@ -90,7 +90,7 @@ export function layout({ origin, path, title, description, image, jsonld = [], b
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
 <meta property="og:url" content="${esc(canon)}">
-<meta property="og:image" content="${esc(image || origin + '/assets/img/og.jpg')}">
+<meta property="og:image" content="${esc(image || origin + '/assets/img/og.jpg?v=3')}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#FBF6EA">
 <link rel="icon" href="/favicon.ico?v=3" sizes="48x48">
