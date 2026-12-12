@@ -241,6 +241,7 @@ document.body.insertAdjacentHTML('beforeend', `
           <label class="af span2" id="bAddrW" hidden>Dirección fiscal<input class="a-in" id="bAddr"></label>
         </div>
         <h3 class="sub">Productos</h3>
+        <label class="af b-cur">Moneda<select class="a-in" id="bCur"><option value="PEN">Soles (S/)</option><option value="USD">Dólares (US$)</option></select></label>
         <div class="lines-a" id="bLines"></div>
         <button class="btn ghost" type="button" id="bAddL">${ico('plus')}Agregar otra línea</button>
         <div class="tot-a" id="bTot"></div>
@@ -782,7 +783,7 @@ function renderBilling(){
   box.innerHTML = `<div class="tbl"><div class="tr th"><span>Fecha</span><span>Comprobante</span><span>Cliente</span><span>Total</span><span>Estado</span><span></span></div>${aInvoices.map(i => {
     const [lab, col] = INV_ST[i.status] || [i.status, 'grey'];
     const num = i.number ? `${i.series}-${i.number}` : (i.doc_type === 'factura' ? 'Factura' : 'Boleta') + ' (sin número)';
-    return `<div class="tr" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${i.doc_type === 'factura' ? 'Factura' : 'Boleta'}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span></span><span class="aacts">${pdfBtn(i)}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button><button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>` : ''}</span></div>`;
+    return `<div class="tr" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${i.doc_type === 'factura' ? 'Factura' : 'Boleta'}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${i.currency === 'USD' ? 'US$ ' + Number(i.total).toFixed(2) : money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span></span><span class="aacts">${pdfBtn(i)}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button><button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>` : ''}</span></div>`;
   }).join('')}</div>`;
 }
 $('#bCfg').addEventListener('submit', async e => {
@@ -818,10 +819,11 @@ function setDocOptions(){
   $('#bDoc').disabled = $('#bDocT').value === 'ninguno'; $('#bGo').textContent = fac ? 'Emitir factura' : 'Emitir boleta';
   $('#bTitle').textContent = (fac ? 'Emitir factura' : 'Emitir boleta') + (billOrder ? ` · pedido ${oCode(billOrder)}` : '');
 }
-const lineRow = (l = { name:'', qty:1, price:'' }) => `<div class="ln"><input class="a-in" data-l="name" value="${esc(l.name)}" placeholder="Producto" aria-label="Producto"><input class="a-in" data-l="qty" inputmode="decimal" value="${esc(l.qty)}" aria-label="Cantidad"><input class="a-in" data-l="price" inputmode="decimal" value="${esc(l.price)}" placeholder="Precio S/" aria-label="Precio unitario"><span class="lsum"></span><button class="btn icon" type="button" data-ldel aria-label="Quitar línea">${ico('x')}</button></div>`;
-const readLines = () => [...$('#bLines').querySelectorAll('.ln:not(.lh)')].map(r => ({ name: r.querySelector('[data-l="name"]').value.trim(), qty: Number(r.querySelector('[data-l="qty"]').value.replace(',', '.')) || 0, price: Number(r.querySelector('[data-l="price"]').value.replace(',', '.')) || 0 }));
+const lineRow = (l = { name:'', qty:1, price:'' }) => `<div class="ln" data-pid="${esc(l.pid || '')}"><input class="a-in" data-l="name" value="${esc(l.name)}" placeholder="Producto" aria-label="Producto"><input class="a-in" data-l="qty" inputmode="decimal" value="${esc(l.qty)}" aria-label="Cantidad"><input class="a-in" data-l="price" inputmode="decimal" value="${esc(l.price)}" placeholder="Precio" aria-label="Precio unitario"><span class="lsum"></span><button class="btn icon" type="button" data-ldel aria-label="Quitar línea">${ico('x')}</button></div>`;
+const readLines = () => [...$('#bLines').querySelectorAll('.ln:not(.lh)')].map(r => ({ ...(r.dataset.pid ? { pid: r.dataset.pid } : {}), name: r.querySelector('[data-l="name"]').value.trim(), qty: Number(r.querySelector('[data-l="qty"]').value.replace(',', '.')) || 0, price: Number(r.querySelector('[data-l="price"]').value.replace(',', '.')) || 0 }));
+const bMoney = v => ($('#bCur').value === 'USD' ? 'US$ ' : 'S/ ') + Number(v).toFixed(2);
 function calcTotals(){
-  const ls = readLines(); const total = Math.round(ls.reduce((s, l) => s + l.qty * l.price, 0) * 100) / 100;
+  const ls = readLines(); const money = bMoney; const total = Math.round(ls.reduce((s, l) => s + l.qty * l.price, 0) * 100) / 100;
   const exo = (billing.igv_type || 'gravado') === 'exonerado';
   const subtotal = exo ? total : Math.round(total / 1.18 * 100) / 100, igv = exo ? 0 : Math.round((total - subtotal) * 100) / 100;
   [...$('#bLines').querySelectorAll('.ln:not(.lh)')].forEach((r, i) => { r.querySelector('.lsum').textContent = money(ls[i].qty * ls[i].price); });
@@ -837,7 +839,7 @@ function renderBillFrom(sel){
 function fillFromOrder(o){
   billOrder = o || null;
   $('#bName').value = o?.customer_name || '';
-  const items = o ? (o.items || []).map(i => ({ name: i.name + (i.unit ? ` (${i.unit})` : '') + (i.size ? ` (${i.size})` : ''), qty: i.qty || 1, price: i.price !== '' && i.price != null ? i.price : '' })) : [{ name:'', qty:1, price:'' }];
+  const items = o ? (o.items || []).map(i => ({ name: i.name + (i.unit ? ` (${i.unit})` : '') + (i.size ? ` (${i.size})` : ''), qty: i.qty || 1, price: i.price !== '' && i.price != null ? i.price : '', pid: i.pid || '' })) : [{ name:'', qty:1, price:'' }];
   $('#bLines').innerHTML = `<div class="ln lh"><span>Producto</span><span>Cant.</span><span>Precio c/u</span><span>Importe</span><span></span></div>` + items.map(lineRow).join('');
   setDocOptions(); calcTotals();
 }
@@ -852,13 +854,16 @@ function openBill(o){
   const pend = o && aInvoices.find(i => i.order_id === o.id && ['pendiente','rechazado','error'].includes(i.status));
   if (pend){ aGo('bill'); aMsg('Este pedido ya tiene una boleta preparada. Tócala en la lista para emitirla.'); return; }
   $('#bForm').reset(); $('#bForm').querySelector('[value="boleta"]').checked = true; setDocOptions();
-  $('#bDoc').value = ''; $('#bAddr').value = ''; $('#bErr').textContent = '';
+  $('#bDoc').value = ''; $('#bAddr').value = ''; $('#bErr').textContent = ''; $('#bCur').value = 'PEN';
   renderBillFrom(o); fillFromOrder(o); bModal.hidden = false; setTimeout(() => $('#bDoc').focus(), 30);
 }
 $('#bNew').addEventListener('click', () => openBill(null));
 bModal.querySelectorAll('[data-bclose]').forEach(b => b.addEventListener('click', () => { bModal.hidden = true; }));
 $('#bForm').addEventListener('change', e => { if (e.target.name === 'bType' || e.target.id === 'bDocT') setDocOptions(); });
 $('#bLines').addEventListener('input', calcTotals);
+$('#bCur').addEventListener('change', calcTotals);
+// si cambian el nombre del producto, la línea deja de estar vinculada al inventario
+$('#bLines').addEventListener('input', e => { if (e.target.matches('[data-l="name"]')) e.target.closest('.ln').dataset.pid = ''; });
 $('#bLines').addEventListener('click', e => { if (e.target.closest('[data-ldel]')){ e.target.closest('.ln').remove(); calcTotals(); } });
 $('#bAddL').addEventListener('click', () => { $('#bLines').insertAdjacentHTML('beforeend', lineRow()); calcTotals(); });
 $('#bForm').addEventListener('submit', async e => {
@@ -870,14 +875,15 @@ $('#bForm').addEventListener('submit', async e => {
   if (fac && (!name || !$('#bAddr').value.trim())) return err('Para una factura escribe la razón social y la dirección fiscal.');
   if (dt === 'dni' && !/^\d{8}$/.test(doc)) return err('El DNI tiene 8 números.');
   if (dt === 'ce' && !/^[A-Z0-9]{8,12}$/i.test(doc)) return err('Revisa el número del carné de extranjería.');
-  if (dt === 'ninguno' && total >= 700) return err('Para ventas de S/ 700 o más, SUNAT pide el DNI del cliente.');
+  const usd = $('#bCur').value === 'USD';
+  if (dt === 'ninguno' && total >= (usd ? 180 : 700)) return err(usd ? 'Para ventas en dólares de este monto, SUNAT pide el DNI del cliente (desde el equivalente a S/ 700).' : 'Para ventas de S/ 700 o más, SUNAT pide el DNI del cliente.');
   if (!billing.ruc || !billing.razon_social) return err('Primero completa los datos de tu empresa en Facturación (RUC y razón social).');
   $('#bGo').disabled = true; err('Guardando…');
   try {
     const [inv] = await sb('/rest/v1/invoices', { method:'POST', auth:true, prefer:'return=representation', body:{
       order_id: billOrder?.id ?? null, doc_type: fac ? 'factura' : 'boleta', customer_doc_type: fac ? 'ruc' : dt,
       customer_doc: dt === 'ninguno' ? null : doc, customer_name: name || null, customer_address: fac ? $('#bAddr').value.trim() : null,
-      items: ls, igv_type: billing.igv_type || 'gravado', subtotal, igv, total } });
+      items: ls, igv_type: billing.igv_type || 'gravado', subtotal, igv, total, currency: usd ? 'USD' : 'PEN' } });
     aInvoices.unshift(inv); bModal.hidden = true; err('');
     await sendInvoice(inv);
   } catch (ex) { err('No se pudo guardar. ' + friendly(ex)); }

@@ -208,7 +208,7 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
     'serie-correlativo': `${inv.series}-${inv.number}`,
     'fecha-emision': lima.slice(0, 10),
     'hora-emision': lima.slice(11, 19),
-    'tipo-moneda': 'PEN',
+    'tipo-moneda': inv.currency === 'USD' ? 'USD' : 'PEN',
     'tipo-operacion': '0101',
     emisor: {
       'numero-documento': billing.ruc,
@@ -231,7 +231,7 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
       'total-impuestos': igv, 'total-descuentos': 0.0, 'total-cargos': 0.0,
       'importe-total': total, 'total-items': base, 'total-con-impuestos': total, 'total-anticipo': 0.0,
     },
-    'propiedades-adicionales': [{ id: '1000', valor: montoEnLetras(total), nombre: 'MONTO EN LETRAS' }],
+    'propiedades-adicionales': [{ id: '1000', valor: montoEnLetras(total, inv.currency), nombre: 'MONTO EN LETRAS' }],
   };
 }
 
@@ -355,8 +355,8 @@ export function readFactusResponse(b: any) {
   return { ok, code, hash: r.hash || '', pdf: r.archivoPDF || '', xml: r.archivoXML || '', message: ok ? '' : (code ? `${code}: ${msg}` : msg || 'Respuesta inválida del agente') };
 }
 
-// 25.00 -> "VEINTICINCO CON 00/100 SOLES"
-export function montoEnLetras(n: number) {
+// 25.00 -> "VEINTICINCO CON 00/100 SOLES" (en dólares: "... DOLARES AMERICANOS")
+export function montoEnLetras(n: number, currency = 'PEN') {
   const U = ['', 'UNO', 'DOS', 'TRES', 'CUATRO', 'CINCO', 'SEIS', 'SIETE', 'OCHO', 'NUEVE', 'DIEZ', 'ONCE', 'DOCE', 'TRECE', 'CATORCE', 'QUINCE',
     'DIECISEIS', 'DIECISIETE', 'DIECIOCHO', 'DIECINUEVE', 'VEINTE', 'VEINTIUNO', 'VEINTIDOS', 'VEINTITRES', 'VEINTICUATRO', 'VEINTICINCO',
     'VEINTISEIS', 'VEINTISIETE', 'VEINTIOCHO', 'VEINTINUEVE'];
@@ -374,5 +374,5 @@ export function montoEnLetras(n: number) {
     return s.trim();
   };
   const ent = Math.floor(r2(n)), cent = Math.round((r2(n) - ent) * 100);
-  return `${words(ent)} CON ${String(cent).padStart(2, '0')}/100 SOLES`;
+  return `${words(ent)} CON ${String(cent).padStart(2, '0')}/100 ${currency === 'USD' ? 'DOLARES AMERICANOS' : 'SOLES'}`;
 }

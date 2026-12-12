@@ -1,0 +1,547 @@
+/* Reyna's Superfoods · gestion.js
+   Módulos de gestión del panel (tipo punto de venta), versión base para ir moldeando con la dueña:
+   Clientes, Inventario, Cotizaciones, Compras, Proveedores, Caja, Empleados y Guías de remisión.
+   Se carga después de admin.js (acceso.js) y usa sus utilidades: sb, $, esc, money, aMsg, friendly, ico, aGo, VIEWS. */
+(() => {
+const T = (t, qs = '') => sb(`/rest/v1/${t}?${qs}`, { auth:true });
+const INS = (t, body) => sb(`/rest/v1/${t}`, { method:'POST', auth:true, prefer:'return=representation', body });
+const UPD = (t, id, body) => sb(`/rest/v1/${t}?id=eq.${id}`, { method:'PATCH', auth:true, prefer:'return=representation', body });
+const DEL = (t, id) => sb(`/rest/v1/${t}?id=eq.${id}`, { method:'DELETE', auth:true });
+const today = () => new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
+const fDate = d => d ? new Intl.DateTimeFormat('es-PE', { dateStyle:'medium' }).format(new Date(String(d).length === 10 ? d + 'T12:00:00' : d)) : '';
+const fDT = d => d ? new Intl.DateTimeFormat('es-PE', { dateStyle:'short', timeStyle:'short' }).format(new Date(d)) : '';
+const num = v => { const n = Number(String(v ?? '').replace(',', '.').replace(/^s\/\s*/i, '')); return Number.isFinite(n) ? n : 0; };
+const S2 = n => (Math.round(n * 100) / 100).toFixed(2);
+const DOCS = { dni:'DNI', ruc:'RUC', ce:'CE', ninguno:'Sin documento' };
+const gErr = err => /does not exist|relation|schema cache|PGRST20[05]/i.test(String(err?.message || err))
+  ? 'Este módulo todavía no está activado en la base de datos (falta ejecutar gestion.sql).' : friendly(err);
+
+/* ---------- productos con stock (compartido) ---------- */
+let PRODS = [];
+async function loadProds(){ PRODS = await T('products', 'select=id,name,category,unit,price,stock,min_stock,cost,active&order=category.asc,name.asc'); return PRODS; }
+const prodOpts = (sel = '') => '<option value="">— Elige un producto —</option>' + PRODS.map(p => `<option value="${p.id}"${p.id === sel ? ' selected' : ''}>${esc(p.name)}${p.unit ? ' · ' + esc(p.unit) : ''}</option>`).join('');
+
+/* ---------- panel lateral (formulario) compartido ---------- */
+admin.insertAdjacentHTML('beforeend', `<div class="drawer-a" id="gDrawer" hidden><div class="scrim-a" data-gclose></div>
+  <form class="panel-a wide" id="gForm" novalidate><div class="panel-h"><h2 id="gTitle"></h2><button class="x-a" type="button" data-gclose aria-label="Cerrar">${ico('x')}</button></div>
+  <div class="panel-b" id="gBody"></div><div class="panel-f"><span class="a-err" id="gErr" role="alert"></span><button class="btn ghost" type="button" data-gclose>Cancelar</button><button class="btn pri" type="submit" id="gSave">Guardar</button></div></form></div>`);
+const gDrawer = $('#gDrawer'), gForm = $('#gForm');
+let onSave = null;
+function drawer(title, html, save, saveTxt = 'Guardar'){
+  $('#gTitle').textContent = title; $('#gBody').innerHTML = html; $('#gErr').textContent = ''; $('#gSave').textContent = saveTxt;
+  $('#gSave').hidden = !save; onSave = save; gDrawer.hidden = false;
+  setTimeout(() => gForm.querySelector('input:not([type=hidden]),select,textarea')?.focus(), 30);
+}
+const closeDrawer = () => { gDrawer.hidden = true; onSave = null; };
+gDrawer.querySelectorAll('[data-gclose]').forEach(b => b.addEventListener('click', closeDrawer));
+gDrawer.addEventListener('keydown', e => { if (e.key === 'Escape'){ e.stopPropagation(); closeDrawer(); } });
+gForm.addEventListener('submit', async e => {
+  e.preventDefault(); if (!onSave) return;
+  const b = $('#gSave'); b.disabled = true; $('#gErr').textContent = 'Guardando…';
+  try { const ok = await onSave(); if (ok !== false){ closeDrawer(); } }
+  catch (err) { $('#gErr').textContent = 'No se pudo guardar. ' + gErr(err); }
+  finally { b.disabled = false; if ($('#gErr').textContent === 'Guardando…') $('#gErr').textContent = ''; }
+});
+const bad = msg => { $('#gErr').textContent = msg; return false; };
+
+/* ---------- campos genéricos ---------- */
+function fieldHTML(f, v){
+  const val = v ?? f.def ?? '';
+  const lab = `${esc(f.l)}${f.req ? ' *' : ''}`;
+  const cls = f.span ? 'af span2' : 'af';
+  if (f.t === 'select') return `<label class="${cls}">${lab}<select class="a-in" name="${f.k}">${f.opts.map(([k, t]) => `<option value="${esc(k)}"${String(val) === String(k) ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+  if (f.t === 'textarea') return `<label class="${cls}">${lab}<textarea class="a-in" name="${f.k}" rows="3" maxlength="${f.max || 1000}">${esc(val)}</textarea></label>`;
+  if (f.t === 'check') return `<label class="chk ${f.span ? 'span2' : ''}"><input type="checkbox" name="${f.k}"${val === false ? '' : ' checked'}><span>${esc(f.l)}</span></label>`;
+  return `<label class="${cls}">${lab}<input class="a-in" name="${f.k}" type="${f.t || 'text'}" value="${esc(val)}"${f.max ? ` maxlength="${f.max}"` : ''}${f.ph ? ` placeholder="${esc(f.ph)}"` : ''}${f.t === 'number' ? ' step="0.01" min="0" inputmode="decimal"' : ''}></label>`;
+}
+function readFields(fields){
+  const o = {};
+  for (const f of fields){
+    const el = gForm.querySelector(`[name="${f.k}"]`); if (!el) continue;
+    if (f.t === 'check'){ o[f.k] = el.checked; continue; }
+    const v = el.value.trim();
+    if (f.req && !v) throw new Error(`Falta: ${f.l}`);
+    if (f.min && v && v.length < f.min) throw new Error(`${f.l}: mínimo ${f.min} caracteres.`);
+    if (f.re && v && !f.re.test(v)) throw new Error(f.reMsg || `Revisa: ${f.l}`);
+    o[f.k] = f.t === 'number' ? (v === '' ? null : num(v)) : (v || null);
+  }
+  return o;
+}
+
+/* ---------- piezas de diseño compartidas (mismo estilo que Productos y Facturación) ---------- */
+const SVG = p => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
+const I = {
+  phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1z"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
+  pin: '<path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
+  alert: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
+  dots: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
+  print: '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
+};
+const initials = n => String(n || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+const topBar = (ph, btn) => `<div class="bar g-top"><label class="srch">${ico('search')}<input type="search" placeholder="${esc(ph)}" data-gq aria-label="${esc(ph)}"></label>${btn ? `<button class="btn pri" type="button" data-gnew>${ico('plus')}${esc(btn)}</button>` : ''}</div>`;
+const chipsHTML = (list, sel) => `<div class="chips">${list.map(([k, t, n, c]) => `<button type="button" class="chip-a${sel === k ? ' on' : ''}" data-chip="${k}"${c ? ` style="--c:${c}"` : ''}>${c ? '<i></i>' : ''}${esc(t)} <small>${n}</small></button>`).join('')}</div>`;
+const stepsHTML = (title, steps) => `<div class="box g-how"><h3>${esc(title)}</h3><ol class="steps3">${steps.map((t, i) => `<li><b>${i + 1}</b><span>${t}</span></li>`).join('')}</ol></div>`;
+const emptyHTML = (icon, title, text, btn) => `<div class="g-empty"><span class="g-empty-ic">${icon}</span><h3>${esc(title)}</h3><p>${text}</p>${btn ? `<button class="btn pri" type="button" data-gnew>${ico('plus')}${esc(btn)}</button>` : ''}</div>`;
+const moreMenu = items => items.length ? `<details class="g-more"><summary class="btn icon" aria-label="Más opciones" title="Más opciones">${SVG(I.dots)}</summary><div class="g-menu">${items.join('')}</div></details>` : '';
+const waLink = ph => { const d = String(ph || '').replace(/\D/g, ''); return d.length >= 9 ? `https://wa.me/${d.length === 9 ? '51' + d : d}` : ''; };
+document.addEventListener('click', e => { document.querySelectorAll('.g-more[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; }); });
+
+/* ---------- módulos simples (tarjetas + formulario) ---------- */
+const SIMPLE = {
+  cli: { table:'customers', one:'cliente', title:'Clientes', help:'Tus clientes guardados. Elígelos al hacer una cotización, guía o boleta y sus datos se llenan solos.',
+    fields:[
+      { k:'doc_type', l:'Documento', t:'select', opts:Object.entries(DOCS) },
+      { k:'doc_number', l:'Número', max:15, re:/^[A-Za-z0-9-]{6,15}$/, reMsg:'El número de documento tiene de 6 a 15 caracteres.' },
+      { k:'name', l:'Nombre o razón social', req:true, min:2, max:200, span:true },
+      { k:'phone', l:'Teléfono / WhatsApp', max:30 }, { k:'email', l:'Correo', t:'email', max:120 },
+      { k:'address', l:'Dirección', max:300, span:true }, { k:'notes', l:'Notas', t:'textarea', span:true }],
+    tag: r => r.doc_number ? `${DOCS[r.doc_type]} ${r.doc_number}` : 'Sin documento',
+    info: r => [[I.phone, r.phone, waLink(r.phone)], [I.mail, r.email, r.email ? 'mailto:' + r.email : ''], [I.pin, r.address]],
+    empty: ['Todavía no tienes clientes guardados', 'Guárdalos una vez y luego elígelos en cotizaciones, guías y boletas sin volver a escribir sus datos.'],
+    text: r => [r.name, r.doc_number, r.phone, r.email].join(' ') },
+  prov: { table:'suppliers', one:'proveedor', title:'Proveedores', help:'A quién le compras tus insumos. Los eliges al registrar una compra.',
+    fields:[
+      { k:'ruc', l:'RUC o DNI', max:11, re:/^[0-9]{8,11}$/, reMsg:'El RUC tiene 11 números (DNI 8).' },
+      { k:'name', l:'Razón social', req:true, min:2, max:200 },
+      { k:'contact', l:'Persona de contacto', max:120 }, { k:'phone', l:'Teléfono', max:30 },
+      { k:'email', l:'Correo', t:'email', max:120 }, { k:'address', l:'Dirección', max:300 },
+      { k:'notes', l:'Notas', t:'textarea', span:true }],
+    tag: r => r.ruc ? `RUC ${r.ruc}` : 'Sin RUC',
+    info: r => [[I.user, r.contact], [I.phone, r.phone, waLink(r.phone)], [I.mail, r.email, r.email ? 'mailto:' + r.email : ''], [I.pin, r.address]],
+    empty: ['Todavía no tienes proveedores', 'Agrega a quién le compras para elegirlo rápido al registrar tus compras.'],
+    text: r => [r.name, r.ruc, r.contact, r.phone].join(' ') },
+  emp: { table:'employees', one:'empleado', title:'Empleados', help:'Tu equipo. Al abrir la caja eliges quién atiende, así sabes cuánto vendió cada uno.',
+    fields:[
+      { k:'name', l:'Nombre completo', req:true, min:2, max:120, span:true },
+      { k:'doc_number', l:'DNI', max:15 }, { k:'phone', l:'Teléfono', max:30 },
+      { k:'role', l:'Cargo', t:'select', opts:[['vendedor','Vendedor'],['cajero','Cajero'],['almacen','Almacén'],['administrador','Administrador'],['otro','Otro']] },
+      { k:'active', l:'Activo (aparece al abrir caja)', t:'check', def:true },
+      { k:'notes', l:'Notas', t:'textarea', span:true }],
+    tag: r => ({ vendedor:'Vendedor', cajero:'Cajero', almacen:'Almacén', administrador:'Administrador' }[r.role] || 'Otro'),
+    badge: r => r.active ? '' : '<span class="pill grey">Inactivo</span>',
+    info: r => [[I.user, r.doc_number ? 'DNI ' + r.doc_number : ''], [I.phone, r.phone, waLink(r.phone)]],
+    empty: ['Todavía no registraste a tu equipo', 'Agrega a quienes atienden para elegirlos al abrir la caja.'],
+    text: r => [r.name, r.doc_number, r.role].join(' ') },
+};
+const cache = {};
+async function renderSimple(key){
+  const m = SIMPLE[key], box = $(`#gv_${key}`);
+  box.innerHTML = topBar(`Buscar ${m.title.toLowerCase()}…`, `Agregar ${m.one}`) + '<div data-glist><p class="aempty">Cargando…</p></div>';
+  const card = r => `<article class="g-card" data-id="${r.id}"><div class="g-card-h"><span class="g-av">${esc(initials(r.name))}</span><div><h3>${esc(r.name)}</h3><span class="g-tag">${esc(m.tag(r))}</span></div>${m.badge ? m.badge(r) : ''}</div>
+    <ul class="g-info">${m.info(r).filter(x => x[1]).map(([ic, t, href]) => `<li>${SVG(ic)}${href ? `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(t)}</a>` : `<span>${esc(t)}</span>`}</li>`).join('') || '<li class="muted">Sin datos de contacto</li>'}</ul>
+    <div class="g-card-f"><button class="btn sec sm" type="button" data-gedit>Editar</button><button class="btn icon dan" type="button" data-gdel aria-label="Eliminar ${esc(r.name)}" title="Eliminar">${ico('trash')}</button></div></article>`;
+  const draw = () => {
+    const all = cache[key] || [], q = norm(box.querySelector('[data-gq]').value.trim());
+    const rows = all.filter(r => !q || norm(m.text(r)).includes(q));
+    box.querySelector('[data-glist]').innerHTML = !all.length ? emptyHTML(SVG(I.user), m.empty[0], m.empty[1], `Agregar ${m.one}`)
+      : rows.length ? `<p class="g-count">${rows.length} ${rows.length === 1 ? m.one : m.title.toLowerCase()}</p><div class="g-cards">${rows.map(card).join('')}</div>` : '<p class="aempty">No hay resultados con esa búsqueda.</p>';
+  };
+  const open = r => drawer(r ? `Editar ${m.one}` : `Nuevo ${m.one}`, `<div class="grid2">${m.fields.map(f => fieldHTML(f, r?.[f.k])).join('')}</div>`, async () => {
+    let o; try { o = readFields(m.fields); } catch (err) { return bad(err.message); }
+    if (r) await UPD(m.table, r.id, o); else await INS(m.table, o);
+    aMsg(`Listo: ${m.one} guardado.`); await load(); return true;
+  });
+  const load = async () => { try { cache[key] = await T(m.table, 'select=*&order=name.asc&limit=2000'); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  box.querySelector('[data-gq]').addEventListener('input', draw);
+  box.addEventListener('click', async e => {
+    if (e.target.closest('[data-gnew]')) return open(null);
+    const row = e.target.closest('[data-id]'); if (!row) return;
+    const r = (cache[key] || []).find(x => String(x.id) === row.dataset.id); if (!r) return;
+    if (e.target.closest('[data-gedit]')) open(r);
+    if (e.target.closest('[data-gdel]') && confirm(`¿Eliminar a "${r.name}"?\n\nSe borra para siempre.`)){
+      try { await DEL(m.table, r.id); aMsg(`Se eliminó a "${r.name}".`); await load(); } catch (err) { aMsg('No se pudo eliminar. ' + gErr(err), 'err'); }
+    }
+  });
+  await load();
+}
+
+/* ---------- líneas de productos (cotizaciones, compras, guías) ---------- */
+function linesHTML(items, priceLabel = 'Precio c/u', cur = 'PEN'){
+  return `<div class="g-lines" data-glines><div class="g-ln g-lh"><span>Producto</span><span>Cant.</span><span>${priceLabel}</span><span>Importe</span><span></span></div>
+    ${(items.length ? items : [{}]).map(lineHTML).join('')}</div>
+    <button class="btn ghost sm" type="button" data-gadd>${ico('plus')}Agregar línea</button>
+    <div class="g-total">Total: <b data-gtotal data-cur="${esc(cur)}">S/ 0.00</b></div>`;
+}
+const lineHTML = (l = {}) => `<div class="g-ln"><select class="a-in" data-l="pid">${prodOpts(l.pid)}</select>
+  <input class="a-in" data-l="qty" inputmode="decimal" value="${esc(l.qty ?? 1)}" aria-label="Cantidad">
+  <input class="a-in" data-l="price" inputmode="decimal" value="${esc(l.price ?? '')}" placeholder="0.00" aria-label="Precio">
+  <span class="lsum"></span><button class="btn icon" type="button" data-gldel aria-label="Quitar línea">${ico('x')}</button></div>`;
+function wireLines(priceKey = 'price'){
+  const wrap = gForm.querySelector('[data-glines]');
+  const calc = () => { let t = 0; wrap.querySelectorAll('.g-ln:not(.g-lh)').forEach(r => { const s = num(r.querySelector('[data-l=qty]').value) * num(r.querySelector('[data-l=price]').value); t += s; r.querySelector('.lsum').textContent = (CUR[gForm.querySelector('[data-gtotal]').dataset.cur] || 'S/') + ' ' + S2(s); }); const tt = gForm.querySelector('[data-gtotal]'); tt.textContent = (CUR[tt.dataset.cur] || 'S/') + ' ' + S2(t); };
+  wrap.addEventListener('change', e => { if (e.target.matches('[data-l=pid]')){ const p = PRODS.find(x => x.id === e.target.value); const pr = e.target.closest('.g-ln').querySelector('[data-l=price]'); if (p && !pr.value) pr.value = p[priceKey] != null ? S2(Number(p[priceKey])) : ''; calc(); } });
+  wrap.addEventListener('input', calc);
+  wrap.addEventListener('click', e => { if (e.target.closest('[data-gldel]')){ e.target.closest('.g-ln').remove(); calc(); } });
+  gForm.querySelector('[data-gadd]').addEventListener('click', () => { wrap.insertAdjacentHTML('beforeend', lineHTML()); calc(); });
+  calc();
+}
+function readLines(){
+  const ls = [...gForm.querySelectorAll('[data-glines] .g-ln:not(.g-lh)')].map(r => {
+    const pid = r.querySelector('[data-l=pid]').value, p = PRODS.find(x => x.id === pid);
+    return { pid, name: p ? p.name + (p.unit ? ` (${p.unit})` : '') : '', qty: num(r.querySelector('[data-l=qty]').value), price: num(r.querySelector('[data-l=price]').value) };
+  });
+  if (!ls.length) throw new Error('Agrega al menos un producto.');
+  if (ls.some(l => !l.pid)) throw new Error('Elige el producto en cada línea (o quita la línea vacía).');
+  if (ls.some(l => !(l.qty > 0))) throw new Error('Cada línea necesita una cantidad mayor a 0.');
+  return ls;
+}
+const lineTotal = ls => Math.round(ls.reduce((s, l) => s + l.qty * l.price, 0) * 100) / 100;
+
+/* ---------- impresión (cotización / guía) ---------- */
+function printDoc(title, code, rows, items, total, foot = '', sym = 'S/'){
+  const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para imprimir.', 'err'); return; }
+  const e = typeof empresa === 'object' ? empresa : {};
+  w.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)} ${esc(code)}</title><style>
+    body{font:14px/1.45 Arial,sans-serif;color:#1d2a20;margin:32px}h1{font-size:20px;margin:0}table{width:100%;border-collapse:collapse;margin:18px 0}
+    th,td{border:1px solid #cfd8cc;padding:8px;text-align:left}th{background:#eef3ec}.r{text-align:right}.hd{display:flex;justify-content:space-between;gap:20px;align-items:flex-start}
+    .bx{border:2px solid #1d4d2b;border-radius:10px;padding:10px 16px;text-align:center;font-weight:700}.meta td{border:0;padding:3px 8px 3px 0}.tot{font-size:16px;font-weight:700;text-align:right}
+    @media print{button{display:none}}</style></head><body>
+    <div class="hd"><div><img src="${location.origin}/assets/img/logo-512.png" alt="" style="height:70px"><h1>${esc(e.razon_social || "REYNA'S SUPERFOODS S.A.C.")}</h1><div>${e.ruc ? 'RUC ' + esc(e.ruc) + '<br>' : ''}${esc(e.direccion || '')}</div></div>
+    <div class="bx">${esc(title)}<br>${esc(code)}</div></div>
+    <table class="meta">${rows.filter(r => r[1]).map(([k, v]) => `<tr><td><b>${esc(k)}</b></td><td>${esc(v)}</td></tr>`).join('')}</table>
+    <table><tr><th>Cant.</th><th>Descripción</th>${total != null ? '<th class="r">P. unit.</th><th class="r">Importe</th>' : ''}</tr>
+    ${items.map(i => `<tr><td>${esc(i.qty)}</td><td>${esc(i.name)}</td>${total != null ? `<td class="r">${S2(i.price)}</td><td class="r">${S2(i.qty * i.price)}</td>` : ''}</tr>`).join('')}</table>
+    ${total != null ? `<p class="tot">Total: ${sym} ${S2(total)}</p>` : ''}${foot}
+    <p><button onclick="print()">Imprimir</button></p></body></html>`);
+  w.document.close(); setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 400);
+}
+
+/* ---------- INVENTARIO ---------- */
+const fT = d => d ? new Date(d).toLocaleTimeString('es-PE', { hour:'numeric', minute:'2-digit', timeZone:'America/Lima' }) : '';
+const qty = n => S2(Number(n)).replace(/\.00$/, '');
+const stState = p => Number(p.stock) <= 0 ? ['red', 'Agotado'] : (p.min_stock != null && Number(p.stock) <= Number(p.min_stock)) ? ['amber', 'Poco stock'] : ['green', 'Disponible'];
+async function renderInv(){
+  const box = $('#gv_inv'); let sel = 'todos';
+  box.innerHTML = '<div data-galert></div>' + topBar('Buscar producto…') + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div>';
+  const card = p => {
+    const [col, lab] = stState(p), min = p.min_stock != null ? Number(p.min_stock) : null;
+    const pct = Math.max(4, Math.min(100, min ? Number(p.stock) / (min * 2) * 100 : Number(p.stock) > 0 ? 100 : 4));
+    return `<article class="g-card g-inv" data-id="${p.id}">
+      <div class="g-card-h"><div><h3>${esc(p.name)}</h3><span class="g-tag">${esc(p.unit || p.category)}</span></div><span class="pill ${col}">${lab}</span></div>
+      <div class="g-stock"><b>${qty(p.stock)}</b><span>en stock</span></div>
+      <div class="g-meter g-${col}"><i style="width:${pct}%"></i></div>
+      <p class="g-meta">${min != null ? `Mínimo ${qty(min)}` : 'Sin mínimo'} · ${p.cost != null ? `Costo S/ ${S2(p.cost)}` : 'Sin costo'}${p.price != null ? ` · Venta S/ ${S2(p.price)}` : ''}</p>
+      <div class="g-card-f"><button class="btn pri sm" type="button" data-gmv="entrada">${ico('plus')}Entrada</button><button class="btn sec sm" type="button" data-gmv="salida">− Salida</button>
+      ${moreMenu(['<button type="button" data-gmv="ajuste">Ajustar con conteo físico</button>', '<button type="button" data-ghist>Ver historial</button>', '<button type="button" data-gcfg>Stock mínimo y costo</button>'])}</div></article>`;
+  };
+  const draw = () => {
+    const q = norm(box.querySelector('[data-gq]').value.trim());
+    const low = PRODS.filter(p => stState(p)[1] !== 'Disponible');
+    box.querySelector('[data-galert]').innerHTML = low.length ? `<div class="g-alert">${SVG(I.alert)}<div><b>${low.length} ${low.length === 1 ? 'producto necesita' : 'productos necesitan'} reponerse</b><span>${low.slice(0, 4).map(p => `${esc(p.name)} (${qty(p.stock)})`).join(' · ')}${low.length > 4 ? '…' : ''}</span></div></div>` : '';
+    const n = k => PRODS.filter(p => k === 'todos' || (k === 'bajo' ? stState(p)[1] === 'Poco stock' : k === 'agotado' ? stState(p)[1] === 'Agotado' : stState(p)[1] === 'Disponible')).length;
+    box.querySelector('[data-gchips]').innerHTML = chipsHTML([['todos', 'Todos', n('todos')], ['ok', 'Disponibles', n('ok'), '#2E8B57'], ['bajo', 'Poco stock', n('bajo'), '#E0A100'], ['agotado', 'Agotados', n('agotado'), '#C0392B']], sel);
+    const rows = PRODS.filter(p => (!q || norm(p.name + ' ' + p.category).includes(q)) && (sel === 'todos' || (sel === 'bajo' ? stState(p)[1] === 'Poco stock' : sel === 'agotado' ? stState(p)[1] === 'Agotado' : stState(p)[1] === 'Disponible')));
+    box.querySelector('[data-glist]').innerHTML = rows.length ? `<div class="g-cards">${rows.map(card).join('')}</div>` : '<p class="aempty">No hay productos con ese filtro.</p>';
+  };
+  box.querySelector('[data-gq]').addEventListener('input', draw);
+  box.addEventListener('click', async e => {
+    const ch = e.target.closest('[data-chip]'); if (ch){ sel = ch.dataset.chip; return draw(); }
+    const row = e.target.closest('[data-id]'); if (!row) return;
+    const p = PRODS.find(x => x.id === row.dataset.id); if (!p) return;
+    const mv = e.target.closest('[data-gmv]')?.dataset.gmv;
+    if (mv){
+      const lab = { entrada:'Entrada de mercadería', salida:'Salida de mercadería', ajuste:'Ajustar con conteo físico' }[mv];
+      const tip = { entrada:'Úsalo cuando llega mercadería que no registraste como compra.', salida:'Úsalo para mermas, muestras o uso interno. Las ventas con boleta se descuentan solas.', ajuste:'Escribe cuánto contaste en el almacén y el sistema corrige la diferencia.' }[mv];
+      drawer(`${lab}`, `<div class="g-prod-h"><b>${esc(p.name)}</b><span>Stock actual: <b>${qty(p.stock)}</b></span></div><p class="hint">${tip}</p><div class="grid2">
+        <label class="af">${mv === 'ajuste' ? 'Cantidad contada' : 'Cantidad'} *<input class="a-in" name="q" inputmode="decimal" required></label>
+        <label class="af">Referencia<input class="a-in" name="ref" maxlength="60" placeholder="Ej.: guía 001-245"></label>
+        <label class="af span2">Motivo<input class="a-in" name="note" maxlength="300" placeholder="${mv === 'salida' ? 'Ej.: merma, muestra para cliente' : 'Opcional'}"></label></div>`, async () => {
+        const q = num(gForm.q.value); if (mv !== 'ajuste' && !(q > 0)) return bad('Escribe una cantidad mayor a 0.');
+        if (mv === 'ajuste' && !(q >= 0)) return bad('Escribe cuánto contaste (0 o más).');
+        const d = mv === 'entrada' ? q : mv === 'salida' ? -q : Math.round((q - Number(p.stock)) * 100) / 100;
+        if (!d) return bad('El stock ya es ese número: no hay nada que ajustar.');
+        await INS('stock_moves', { product_id: p.id, qty: d, kind: mv, note: gForm.note.value.trim() || null, ref: gForm.ref.value.trim() || null });
+        aMsg(`Listo: "${p.name}" ahora tiene ${qty(Number(p.stock) + d)} en stock.`); await loadProds(); draw(); return true;
+      }, mv === 'ajuste' ? 'Guardar conteo' : 'Guardar');
+    }
+    if (e.target.closest('[data-gcfg]')){
+      drawer('Stock mínimo y costo', `<div class="g-prod-h"><b>${esc(p.name)}</b></div><div class="grid2"><label class="af">Stock mínimo<input class="a-in" name="min" inputmode="decimal" value="${p.min_stock ?? ''}"><small>Cuando quede esta cantidad o menos, te avisamos arriba en rojo.</small></label>
+        <label class="af">Costo unitario (S/)<input class="a-in" name="cost" inputmode="decimal" value="${p.cost ?? ''}"><small>Lo que te cuesta a ti. Se actualiza solo con cada compra.</small></label></div>`, async () => {
+        await sb(`/rest/v1/products?id=eq.${p.id}`, { method:'PATCH', auth:true, body:{ min_stock: gForm.min.value.trim() === '' ? null : num(gForm.min.value), cost: gForm.cost.value.trim() === '' ? null : num(gForm.cost.value) } });
+        aMsg('Guardado.'); await loadProds(); draw(); return true;
+      });
+    }
+    if (e.target.closest('[data-ghist]')){
+      drawer('Historial de movimientos', `<div class="g-prod-h"><b>${esc(p.name)}</b><span>Stock actual: <b>${qty(p.stock)}</b></span></div><div data-gh><p class="aempty">Cargando…</p></div>`, null);
+      const KL = { entrada:'Entrada', salida:'Salida', ajuste:'Ajuste', venta:'Venta', compra:'Compra' };
+      try {
+        const ms = await T('stock_moves', `select=*&product_id=eq.${p.id}&order=created_at.desc&limit=200`);
+        $('#gBody').querySelector('[data-gh]').innerHTML = ms.length ? `<div class="g-hist">${ms.map(m => `<div><span class="g-q ${m.qty > 0 ? 'up' : 'down'}">${m.qty > 0 ? '+' : ''}${qty(m.qty)}</span><span><b>${KL[m.kind] || m.kind}</b>${m.ref ? ' · ' + esc(m.ref) : ''}<small>${esc(m.note || '')}</small></span><span class="g-when">${fDT(m.created_at)}</span></div>`).join('')}</div>` : '<p class="aempty">Todavía no hay movimientos de este producto.</p>';
+      } catch (err) { $('#gBody').querySelector('[data-gh]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; }
+    }
+  });
+  try { await loadProds(); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; }
+}
+
+/* ---------- COTIZACIONES ---------- */
+const QST = { pendiente:['amber','Pendiente','#E0A100'], aceptada:['blue','Aceptada','#2F6FD6'], facturada:['green','Facturada','#2E8B57'], anulada:['grey','Anulada','#9A9385'] };
+const CUR = { PEN:'S/', USD:'US$' };
+const cm = (v, c) => `${CUR[c] || 'S/'} ${S2(Number(v))}`;
+async function renderQuo(){
+  const box = $('#gv_quo'); let sel = 'todas', rows = [], clients = [];
+  box.innerHTML = topBar('Buscar por cliente o número…', 'Nueva cotización') + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>';
+  const row = r => {
+    const acts = [];
+    if (['pendiente','aceptada'].includes(r.status)) acts.push('<button type="button" data-gedit>Editar</button>');
+    if (r.status === 'aceptada') acts.push('<button type="button" data-gdone>Marcar como facturada</button>');
+    if (!['anulada','facturada'].includes(r.status)) acts.push('<button type="button" data-gvoid class="dan">Anular</button>');
+    return `<article class="g-row" data-id="${r.id}">
+      <div class="g-row-id"><b>${esc(r.code)}</b><small>${fDate(r.created_at)}</small></div>
+      <div class="g-row-main"><b>${esc(r.customer_name || 'Cliente sin nombre')}</b><small>${r.customer_doc ? esc((DOCS[r.customer_doc_type] || '') + ' ' + r.customer_doc) + ' · ' : ''}${r.items.length} ${r.items.length === 1 ? 'producto' : 'productos'}${r.valid_until && r.status === 'pendiente' ? ' · válida hasta ' + fDate(r.valid_until) : ''}</small></div>
+      <div class="g-row-amt">${cm(r.total, r.currency)}</div>
+      <div><span class="pill ${QST[r.status][0]}">${QST[r.status][1]}</span></div>
+      <div class="g-row-act">${['pendiente','aceptada'].includes(r.status) ? '<button class="btn pri sm" type="button" data-gbill>Pasar a boleta / factura</button>' : ''}<button class="btn sec sm" type="button" data-gprint>${SVG(I.print)}Ver</button>${moreMenu(acts)}</div></article>`;
+  };
+  const draw = () => {
+    const q = norm(box.querySelector('[data-gq]').value.trim());
+    box.querySelector('[data-gchips]').innerHTML = rows.length ? chipsHTML([['todas', 'Todas', rows.length], ...Object.entries(QST).map(([k, v]) => [k, v[1] + 's', rows.filter(r => r.status === k).length, v[2]])], sel) : '';
+    const rs = rows.filter(r => (sel === 'todas' || r.status === sel) && (!q || norm(`${r.code} ${r.customer_name || ''} ${r.customer_doc || ''}`).includes(q)));
+    box.querySelector('[data-glist]').innerHTML = !rows.length ? emptyHTML(SVG('<path d="M7 3h8l4 4v14H7z"/><path d="M15 3v4h4"/><path d="M10 12h6M10 16h6"/>'), 'Todavía no hay cotizaciones', 'Arma un presupuesto con tus productos, imprímelo o mándalo por WhatsApp. Si el cliente acepta, lo pasas a boleta o factura con un clic.', 'Nueva cotización')
+      : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay cotizaciones con ese filtro.</p>';
+    box.querySelector('[data-ghow]').innerHTML = rows.length < 3 ? stepsHTML('Así funciona una cotización', ['Toca <b>“Nueva cotización”</b>, elige el cliente y los productos.', 'Tócala en <b>“Ver”</b> para imprimirla o guardarla en PDF y enviarla.', 'Si el cliente acepta, toca <b>“Pasar a boleta / factura”</b> y se llena sola.']) : '';
+  };
+  const load = async () => { try { [rows, clients] = await Promise.all([T('quotes', 'select=*&order=created_at.desc&limit=1000'), T('customers', 'select=id,name,doc_type,doc_number&order=name.asc&limit=2000'), loadProds()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  const open = r => {
+    const valid = r?.valid_until || new Date(Date.now() - 5 * 3600e3 + 15 * 864e5).toISOString().slice(0, 10);
+    drawer(r ? `Editar ${r.code}` : 'Nueva cotización', `<h3 class="sub">Cliente</h3><div class="grid2">
+      <label class="af span2">Elegir un cliente guardado<select class="a-in" name="cid"><option value="">— O escribe sus datos abajo —</option>${clients.map(c => `<option value="${c.id}"${r?.customer_id === c.id ? ' selected' : ''}>${esc(c.name)}${c.doc_number ? ' · ' + esc(c.doc_number) : ''}</option>`).join('')}</select></label>
+      <label class="af">Documento<select class="a-in" name="dt">${Object.entries(DOCS).map(([k, v]) => `<option value="${k}"${(r?.customer_doc_type || 'dni') === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label class="af">Número<input class="a-in" name="doc" maxlength="15" value="${esc(r?.customer_doc || '')}"></label>
+      <label class="af span2">Nombre o razón social<input class="a-in" name="cname" maxlength="200" value="${esc(r?.customer_name || '')}"></label></div>
+      <h3 class="sub">Productos</h3><div class="grid2"><label class="af">Moneda<select class="a-in" name="cur"><option value="PEN"${(r?.currency || 'PEN') === 'PEN' ? ' selected' : ''}>Soles (S/)</option><option value="USD"${r?.currency === 'USD' ? ' selected' : ''}>Dólares (US$)</option></select></label>
+      <label class="af">Válida hasta<input class="a-in" name="valid" type="date" value="${valid}"></label></div>${linesHTML(r?.items || [], 'Precio c/u', r?.currency || 'PEN')}
+      <label class="af">Notas para el cliente<input class="a-in" name="notes" maxlength="1000" value="${esc(r?.notes || '')}" placeholder="Ej.: precios incluyen IGV · envío a coordinar"></label>`, async () => {
+      let ls; try { ls = readLines(); } catch (err) { return bad(err.message); }
+      const body = { customer_id: gForm.cid.value ? Number(gForm.cid.value) : null, customer_name: gForm.cname.value.trim() || null, customer_doc_type: gForm.dt.value,
+        customer_doc: gForm.dt.value === 'ninguno' ? null : (gForm.doc.value.trim() || null), items: ls, total: lineTotal(ls), currency: gForm.cur.value, valid_until: gForm.valid.value || null, notes: gForm.notes.value.trim() || null };
+      const saved = r ? (await UPD('quotes', r.id, body))[0] : (await INS('quotes', body))[0];
+      aMsg(`Listo: cotización ${saved?.code || ''} guardada.`); await load(); return true;
+    }, 'Guardar cotización');
+    gForm.cid.addEventListener('change', () => { const c = clients.find(x => String(x.id) === gForm.cid.value); if (c){ gForm.cname.value = c.name; gForm.dt.value = c.doc_type; gForm.doc.value = c.doc_number || ''; } });
+    gForm.cur.addEventListener('change', () => { gForm.querySelector('[data-gtotal]').dataset.cur = gForm.cur.value; gForm.querySelector('[data-glines]').dispatchEvent(new Event('input')); });
+    wireLines('price');
+  };
+  box.querySelector('[data-gq]').addEventListener('input', draw);
+  box.addEventListener('click', async e => {
+    if (e.target.closest('[data-gnew]')) return open(null);
+    const ch = e.target.closest('[data-chip]'); if (ch){ sel = ch.dataset.chip; return draw(); }
+    const el = e.target.closest('[data-id]'); if (!el) return;
+    const r = rows.find(x => String(x.id) === el.dataset.id); if (!r) return;
+    try {
+      if (e.target.closest('[data-gedit]')) open(r);
+      if (e.target.closest('[data-gprint]')) printDoc('COTIZACIÓN', r.code, [['Cliente', r.customer_name || ''], ['Documento', r.customer_doc ? `${DOCS[r.customer_doc_type] || ''} ${r.customer_doc}` : ''], ['Fecha', fDate(r.created_at)], ['Válida hasta', fDate(r.valid_until)], ['Moneda', r.currency === 'USD' ? 'Dólares (US$)' : 'Soles (S/)'], ['Notas', r.notes || '']], r.items, r.total, '', CUR[r.currency] || 'S/');
+      if (e.target.closest('[data-gbill]')){
+        openBill({ code: r.code, customer_name: r.customer_name || '', items: r.items.map(i => ({ name: i.name, qty: i.qty, price: i.price, pid: i.pid })) });
+        if (r.customer_doc_type === 'ruc'){ $('#bForm').querySelector('[value="factura"]').checked = true; setDocOptions(); }
+        else { $('#bDocT').value = r.customer_doc_type || 'dni'; setDocOptions(); }
+        $('#bDoc').value = r.customer_doc || '';
+        if ($('#bCur')) { $('#bCur').value = r.currency || 'PEN'; $('#bCur').dispatchEvent(new Event('change', { bubbles:true })); }
+        if (r.status === 'pendiente'){ await UPD('quotes', r.id, { status:'aceptada' }); r.status = 'aceptada'; draw(); }
+        aMsg(`La cotización ${r.code} se copió a la boleta. Revisa y toca “Emitir”.`);
+      }
+      if (e.target.closest('[data-gdone]')){ await UPD('quotes', r.id, { status:'facturada' }); aMsg(`${r.code} marcada como facturada.`); await load(); }
+      if (e.target.closest('[data-gvoid]') && confirm(`¿Anular la cotización ${r.code}?`)){ await UPD('quotes', r.id, { status:'anulada' }); aMsg(`${r.code} anulada.`); await load(); }
+    } catch (err) { aMsg('No se pudo completar. ' + gErr(err), 'err'); }
+  });
+  await load();
+}
+
+/* ---------- COMPRAS ---------- */
+async function renderCom(){
+  const box = $('#gv_com'); let rows = [], sups = [];
+  box.innerHTML = topBar('Buscar proveedor o documento…', 'Registrar compra') + '<div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>';
+  const row = r => `<article class="g-row" data-id="${r.id}">
+    <div class="g-row-id"><b>${fDate(r.created_at)}</b><small>${r.doc_ref ? 'Doc. ' + esc(r.doc_ref) : 'Sin documento'}</small></div>
+    <div class="g-row-main"><b>${esc(r.supplier_name || 'Sin proveedor')}</b><small>${r.items.slice(0, 3).map(i => `${qty(i.qty)} ${esc(i.name)}`).join(', ')}${r.items.length > 3 ? '…' : ''}</small></div>
+    <div class="g-row-amt">${cm(r.total, r.currency)}</div><div></div>
+    <div class="g-row-act"><button class="btn sec sm" type="button" data-gview>Ver detalle</button></div></article>`;
+  const draw = () => {
+    const q = norm(box.querySelector('[data-gq]').value.trim());
+    const rs = rows.filter(r => !q || norm(`${r.supplier_name || ''} ${r.doc_ref || ''}`).includes(q));
+    box.querySelector('[data-glist]').innerHTML = !rows.length ? emptyHTML(SVG(ICONS.com), 'Todavía no registraste compras', 'Cuando te llegue mercadería de un proveedor, regístrala aquí: el stock sube solo y se guarda el costo de cada producto.', 'Registrar compra')
+      : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay compras con esa búsqueda.</p>';
+    box.querySelector('[data-ghow]').innerHTML = rows.length < 3 ? stepsHTML('Así funciona una compra', ['Toca <b>“Registrar compra”</b> y elige al proveedor.', 'Agrega los productos con la cantidad y lo que te costó cada uno.', 'Al guardar, el <b>stock sube solo</b> en Inventario.']) : '';
+  };
+  const load = async () => { try { [rows, sups] = await Promise.all([T('purchases', 'select=*&order=created_at.desc&limit=1000'), T('suppliers', 'select=id,name&order=name.asc'), loadProds()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  const open = () => {
+    drawer('Registrar compra', `<div class="grid2"><label class="af">Proveedor<select class="a-in" name="sid"><option value="">— Sin proveedor —</option>${sups.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>${sups.length ? '' : '<small>Agrégalos en “Proveedores”.</small>'}</label>
+      <label class="af">N.° de factura o guía del proveedor<input class="a-in" name="ref" maxlength="60" placeholder="Ej.: F001-2345"></label>
+      <label class="af">Moneda<select class="a-in" name="cur"><option value="PEN">Soles (S/)</option><option value="USD">Dólares (US$)</option></select></label>
+      <label class="af">Notas<input class="a-in" name="notes" maxlength="1000"></label></div>
+      <h3 class="sub">Productos comprados</h3>${linesHTML([], 'Costo c/u')}<p class="hint">Al guardar, el stock sube. Si la compra es en soles, el costo de cada producto también se actualiza.</p>`, async () => {
+      let ls; try { ls = readLines(); } catch (err) { return bad(err.message); }
+      const sup = sups.find(s => String(s.id) === gForm.sid.value), ref = gForm.ref.value.trim() || null, cur = gForm.cur.value;
+      await INS('purchases', { supplier_id: sup ? sup.id : null, supplier_name: sup ? sup.name : null, doc_ref: ref, items: ls, total: lineTotal(ls), currency: cur, notes: gForm.notes.value.trim() || null });
+      for (const l of ls){
+        await INS('stock_moves', { product_id: l.pid, qty: l.qty, kind:'compra', note: sup ? `Compra a ${sup.name}` : 'Compra', ref });
+        if (l.price > 0 && cur === 'PEN') await sb(`/rest/v1/products?id=eq.${l.pid}`, { method:'PATCH', auth:true, body:{ cost: l.price } });
+      }
+      aMsg('Compra registrada: el stock ya se actualizó.'); await load(); return true;
+    }, 'Guardar compra');
+    gForm.cur.addEventListener('change', () => { gForm.querySelector('[data-gtotal]').dataset.cur = gForm.cur.value; gForm.querySelector('[data-glines]').dispatchEvent(new Event('input')); });
+    wireLines('cost');
+  };
+  box.querySelector('[data-gq]').addEventListener('input', draw);
+  box.addEventListener('click', e => {
+    if (e.target.closest('[data-gnew]')) return open();
+    const el = e.target.closest('[data-id]'); if (!el || !e.target.closest('[data-gview]')) return;
+    const r = rows.find(x => String(x.id) === el.dataset.id); if (!r) return;
+    drawer(`Compra · ${r.supplier_name || 'Sin proveedor'}`, `<div class="g-prod-h"><b>${fDT(r.created_at)}</b><span>${r.doc_ref ? 'Doc. ' + esc(r.doc_ref) : 'Sin documento'}</span></div>
+      <div class="g-hist">${r.items.map(i => `<div><span class="g-q up">${qty(i.qty)}</span><span><b>${esc(i.name)}</b><small>${cm(i.price, r.currency)} c/u</small></span><span class="g-when">${cm(i.qty * i.price, r.currency)}</span></div>`).join('')}</div>
+      <p class="g-total">Total: <b>${cm(r.total, r.currency)}</b></p>${r.notes ? `<p class="hint">${esc(r.notes)}</p>` : ''}`, null);
+  });
+  await load();
+}
+
+/* ---------- CAJA ---------- */
+const METHODS = [['efectivo','Efectivo'],['yape','Yape'],['plin','Plin'],['transferencia','Transferencia'],['tarjeta','Tarjeta'],['otro','Otro']];
+const MV = { venta:['green','Venta','+'], ingreso:['blue','Ingreso','+'], egreso:['amber','Gasto','−'] };
+async function renderCaja(){
+  const box = $('#gv_caja'); box.innerHTML = '<p class="aempty">Cargando…</p>';
+  let sessions, emps, moves = [];
+  try { [sessions, emps] = await Promise.all([T('cash_sessions', 'select=*&order=opened_at.desc&limit=200'), T('employees', 'select=id,name&active=eq.true&order=name.asc')]); }
+  catch (err) { box.innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; return; }
+  const open = sessions.find(s => !s.closed_at), closed = sessions.filter(s => s.closed_at);
+  if (open) try { moves = await T('cash_moves', `select=*&session_id=eq.${open.id}&order=created_at.desc`); } catch {}
+  const sum = (k, m) => moves.filter(x => x.kind === k && (!m || x.method === m)).reduce((s, x) => s + Number(x.amount), 0);
+  const efectivo = open ? Number(open.opening_amount) + sum('venta', 'efectivo') + sum('ingreso', 'efectivo') - sum('egreso', 'efectivo') : 0;
+  const byMethod = METHODS.map(([k, t]) => [t, sum('venta', k)]).filter(x => x[1]);
+  const hist = closed.length ? `<h3 class="g-h">Cajas anteriores</h3><div class="g-rows">${closed.slice(0, 30).map(s => { const d = /Diferencia S\/ (-?[\d.]+)/.exec(s.notes || ''); return `<article class="g-row g-row-c">
+      <div class="g-row-id"><b>${fDate(s.opened_at)}</b><small>${fT(s.opened_at)} a ${fT(s.closed_at)}</small></div>
+      <div class="g-row-main"><b>${esc(s.employee_name || 'Sin asignar')}</b><small>Empezó con S/ ${S2(s.opening_amount)} · contó S/ ${S2(s.closing_amount ?? 0)}</small></div>
+      <div><span class="pill ${d ? 'amber' : 'green'}">${d ? 'Diferencia S/ ' + d[1] : 'Cuadró'}</span></div></article>`; }).join('')}</div>` : '';
+  box.innerHTML = open ? `<div class="g-caja on">
+      <div class="g-caja-h"><span class="g-dot-live" aria-hidden="true"></span><div><h3>Caja abierta · ${esc(open.employee_name || 'Sin asignar')}</h3><p>Desde ${fDT(open.opened_at)} · empezó con S/ ${S2(open.opening_amount)}</p></div></div>
+      <div class="g-kpis"><div class="g-kpi big"><span>Debe haber en efectivo</span><b>S/ ${S2(efectivo)}</b></div><div class="g-kpi"><span>Ventas</span><b>S/ ${S2(sum('venta'))}</b></div><div class="g-kpi"><span>Otros ingresos</span><b>S/ ${S2(sum('ingreso'))}</b></div><div class="g-kpi"><span>Gastos</span><b>S/ ${S2(sum('egreso'))}</b></div></div>
+      ${byMethod.length ? `<div class="g-methods">${byMethod.map(([t, v]) => `<span>${t} <b>S/ ${S2(v)}</b></span>`).join('')}</div>` : ''}
+      <div class="g-caja-act"><button class="btn pri" type="button" data-cm="venta">${ico('plus')}Registrar venta</button><button class="btn sec" type="button" data-cm="ingreso">+ Otro ingreso</button><button class="btn sec" type="button" data-cm="egreso">− Gasto</button><button class="btn ghost" type="button" data-cclose>Cerrar caja</button></div></div>
+      <h3 class="g-h">Movimientos de hoy</h3>${moves.length ? `<div class="g-rows">${moves.map(m => `<article class="g-row g-row-c"><div class="g-row-id"><b>${fT(m.created_at)}</b><small>${esc((METHODS.find(x => x[0] === m.method) || [, m.method])[1])}</small></div>
+        <div class="g-row-main"><b>${MV[m.kind][1]}</b><small>${esc(m.note || '')}</small></div><div class="g-row-amt ${m.kind === 'egreso' ? 'neg' : ''}">${MV[m.kind][2]} S/ ${S2(m.amount)}</div></article>`).join('')}</div>` : '<p class="aempty">Todavía no hay movimientos. Toca “Registrar venta” cuando vendas algo.</p>'}${hist}`
+    : `<div class="g-caja"><span class="g-empty-ic">${SVG(ICONS.caja)}</span><h3>La caja está cerrada</h3><p>Elige quién atiende hoy y con cuánto efectivo empieza. Al final del día la cierras y el sistema te dice si cuadró.</p>
+      <div class="g-caja-form"><label class="af">¿Quién atiende?<select class="a-in" id="cEmp"><option value="">— Elige —</option>${emps.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>${emps.length ? '' : '<small>Agrega tu equipo en “Empleados”.</small>'}</label>
+      <label class="af">Efectivo inicial (S/)<input class="a-in" id="cIni" inputmode="decimal" value="0.00"></label>
+      <button class="btn pri" type="button" data-copen>Abrir caja</button></div></div>${hist}`;
+  box.querySelector('[data-copen]')?.addEventListener('click', async () => {
+    const e = emps.find(x => String(x.id) === $('#cEmp').value);
+    try { await INS('cash_sessions', { employee_id: e ? e.id : null, employee_name: e ? e.name : null, opening_amount: num($('#cIni').value) }); aMsg('Caja abierta.'); renderCaja(); }
+    catch (err) { aMsg('No se pudo abrir la caja. ' + gErr(err), 'err'); }
+  });
+  box.querySelectorAll('[data-cm]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.cm;
+    drawer({ venta:'Registrar venta', ingreso:'Registrar otro ingreso', egreso:'Registrar gasto' }[k], `<div class="grid2">
+      <label class="af">Monto (S/) *<input class="a-in" name="amt" inputmode="decimal" required></label>
+      <label class="af">¿Cómo se pagó?<select class="a-in" name="met">${METHODS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
+      <label class="af span2">Detalle<input class="a-in" name="note" maxlength="300" placeholder="${k === 'egreso' ? 'Ej.: pasajes, bolsas, delivery' : 'Ej.: boleta B002-15'}"></label></div>`, async () => {
+      const a = num(gForm.amt.value); if (!(a > 0)) return bad('Escribe un monto mayor a 0.');
+      await INS('cash_moves', { session_id: open.id, kind: k, amount: a, method: gForm.met.value, note: gForm.note.value.trim() || null });
+      aMsg('Movimiento registrado.'); renderCaja(); return true;
+    });
+  }));
+  box.querySelector('[data-cclose]')?.addEventListener('click', () => {
+    drawer('Cerrar caja', `<div class="g-prod-h"><span>Debería haber en efectivo</span><b>S/ ${S2(efectivo)}</b></div><p class="hint">Cuenta el efectivo de la caja y escribe cuánto hay. Yape, Plin y tarjeta no se cuentan aquí.</p><div class="grid2">
+      <label class="af">Efectivo contado (S/) *<input class="a-in" name="cnt" inputmode="decimal" required></label>
+      <label class="af">Observación<input class="a-in" name="note" maxlength="1000"></label></div>`, async () => {
+      const c = gForm.cnt.value.trim(); if (c === '') return bad('Escribe cuánto efectivo contaste.');
+      const diff = Math.round((num(c) - efectivo) * 100) / 100;
+      const note = [gForm.note.value.trim(), diff ? `Diferencia S/ ${S2(diff)}` : 'Cuadró exacto'].filter(Boolean).join(' · ');
+      await UPD('cash_sessions', open.id, { closed_at: new Date().toISOString(), closing_amount: num(c), notes: note });
+      aMsg(diff ? `Caja cerrada con diferencia de S/ ${S2(diff)}.` : 'Caja cerrada: cuadró exacto.', diff ? 'warn' : 'ok'); renderCaja(); return true;
+    }, 'Cerrar caja');
+  });
+}
+
+/* ---------- GUÍAS DE REMISIÓN (registro interno e impresión) ---------- */
+const GST = { borrador:['amber','Borrador','#E0A100'], emitida:['green','Emitida','#2E8B57'], anulada:['grey','Anulada','#9A9385'] };
+async function renderGui(){
+  const box = $('#gv_gui'); let rows = [], clients = [], sel = 'todas';
+  box.innerHTML = `<p class="g-note">Por ahora las guías se registran e imprimen desde aquí. La <b>guía electrónica ante SUNAT</b> se activará cuando Factus confirme el formato.</p>` + topBar('Buscar por guía, destinatario o destino…', 'Nueva guía') + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div>';
+  const row = r => {
+    const acts = ['<button type="button" data-gprint>Imprimir</button>'];
+    if (r.status === 'borrador') acts.unshift('<button type="button" data-gedit>Editar</button>');
+    if (r.status !== 'anulada') acts.push('<button type="button" data-gvoid class="dan">Anular</button>');
+    return `<article class="g-row" data-id="${r.id}">
+      <div class="g-row-id"><b>${esc(r.code)}</b><small>${fDate(r.date)}</small></div>
+      <div class="g-row-main"><b>${esc(r.customer_name || 'Sin destinatario')}</b><small>${esc(r.destination || 'Sin punto de llegada')} · ${esc(r.reason || '')}</small></div>
+      <div class="g-row-amt">${r.items.length} ${r.items.length === 1 ? 'ítem' : 'ítems'}</div>
+      <div><span class="pill ${GST[r.status][0]}">${GST[r.status][1]}</span></div>
+      <div class="g-row-act">${r.status === 'borrador' ? '<button class="btn pri sm" type="button" data-gok>Marcar emitida</button>' : '<button class="btn sec sm" type="button" data-gprint>' + SVG(I.print) + 'Imprimir</button>'}${moreMenu(acts)}</div></article>`;
+  };
+  const draw = () => {
+    const q = norm(box.querySelector('[data-gq]').value.trim());
+    box.querySelector('[data-gchips]').innerHTML = rows.length ? chipsHTML([['todas', 'Todas', rows.length], ...Object.entries(GST).map(([k, v]) => [k, v[1] + 's', rows.filter(r => r.status === k).length, v[2]])], sel) : '';
+    const rs = rows.filter(r => (sel === 'todas' || r.status === sel) && (!q || norm(`${r.code} ${r.customer_name || ''} ${r.destination || ''}`).includes(q)));
+    box.querySelector('[data-glist]').innerHTML = !rows.length ? emptyHTML(SVG(ICONS.gui), 'Todavía no hay guías', 'Registra el traslado de mercadería (a un cliente, entre locales o una devolución) e imprímelo para que acompañe la carga.', 'Nueva guía')
+      : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay guías con ese filtro.</p>';
+  };
+  const load = async () => { try { [rows, clients] = await Promise.all([T('dispatch_guides', 'select=*&order=created_at.desc&limit=1000'), T('customers', 'select=id,name,doc_number,address&order=name.asc'), loadProds()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  const open = r => {
+    const e = typeof empresa === 'object' && empresa ? empresa : {};
+    drawer(r ? `Editar ${r.code}` : 'Nueva guía de remisión', `<h3 class="sub">¿A quién va?</h3><div class="grid2">
+      <label class="af span2">Elegir un cliente guardado<select class="a-in" name="cid"><option value="">— O escribe sus datos abajo —</option>${clients.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
+      <label class="af">Destinatario<input class="a-in" name="cname" maxlength="200" value="${esc(r?.customer_name || '')}"></label>
+      <label class="af">DNI / RUC<input class="a-in" name="cdoc" maxlength="15" value="${esc(r?.customer_doc || '')}"></label></div>
+      <h3 class="sub">Traslado</h3><div class="grid2">
+      <label class="af">Fecha de traslado<input class="a-in" name="date" type="date" value="${r?.date || today()}"></label>
+      <label class="af">Motivo<select class="a-in" name="reason">${['Venta','Compra','Traslado entre establecimientos','Devolución','Otros'].map(m => `<option${(r?.reason || 'Venta') === m ? ' selected' : ''}>${m}</option>`).join('')}</select></label>
+      <label class="af span2">Punto de partida<input class="a-in" name="origin" maxlength="300" value="${esc(r?.origin || e.direccion || '')}"></label>
+      <label class="af span2">Punto de llegada<input class="a-in" name="dest" maxlength="300" value="${esc(r?.destination || '')}"></label>
+      <label class="af">Transportista<input class="a-in" name="carrier" maxlength="200" value="${esc(r?.carrier || '')}"></label>
+      <label class="af">Placa<input class="a-in" name="plate" maxlength="20" value="${esc(r?.plate || '')}"></label>
+      <label class="af span2">Conductor<input class="a-in" name="driver" maxlength="120" value="${esc(r?.driver || '')}"></label></div>
+      <h3 class="sub">Bienes trasladados</h3>${linesHTML(r?.items || [], 'Precio ref.')}`, async () => {
+      let ls; try { ls = readLines(); } catch (err) { return bad(err.message); }
+      const body = { customer_name: gForm.cname.value.trim() || null, customer_doc: gForm.cdoc.value.trim() || null, date: gForm.date.value || today(), reason: gForm.reason.value,
+        origin: gForm.origin.value.trim() || null, destination: gForm.dest.value.trim() || null, carrier: gForm.carrier.value.trim() || null, plate: gForm.plate.value.trim() || null, driver: gForm.driver.value.trim() || null, items: ls };
+      if (r) await UPD('dispatch_guides', r.id, body); else await INS('dispatch_guides', body);
+      aMsg('Guía guardada.'); await load(); return true;
+    }, 'Guardar guía');
+    gForm.cid.addEventListener('change', () => { const c = clients.find(x => String(x.id) === gForm.cid.value); if (c){ gForm.cname.value = c.name; gForm.cdoc.value = c.doc_number || ''; if (c.address) gForm.dest.value = c.address; } });
+    wireLines('price');
+  };
+  box.querySelector('[data-gq]').addEventListener('input', draw);
+  box.addEventListener('click', async e => {
+    if (e.target.closest('[data-gnew]')) return open(null);
+    const ch = e.target.closest('[data-chip]'); if (ch){ sel = ch.dataset.chip; return draw(); }
+    const el = e.target.closest('[data-id]'); if (!el) return;
+    const r = rows.find(x => String(x.id) === el.dataset.id); if (!r) return;
+    try {
+      if (e.target.closest('[data-gedit]')) open(r);
+      if (e.target.closest('[data-gprint]')) printDoc('GUÍA DE REMISIÓN', r.code, [['Destinatario', r.customer_name || ''], ['DNI / RUC', r.customer_doc || ''], ['Fecha de traslado', fDate(r.date)], ['Motivo', r.reason || ''], ['Partida', r.origin || ''], ['Llegada', r.destination || ''], ['Transportista', r.carrier || ''], ['Placa', r.plate || ''], ['Conductor', r.driver || '']], r.items, null, '<p style="margin-top:40px">______________________<br>Recibí conforme</p>');
+      if (e.target.closest('[data-gok]')){ await UPD('dispatch_guides', r.id, { status:'emitida' }); aMsg(`${r.code} marcada como emitida.`); await load(); }
+      if (e.target.closest('[data-gvoid]') && confirm(`¿Anular ${r.code}?`)){ await UPD('dispatch_guides', r.id, { status:'anulada' }); aMsg(`${r.code} anulada.`); await load(); }
+    } catch (err) { aMsg('No se pudo completar. ' + gErr(err), 'err'); }
+  });
+  await load();
+}
+
+/* ---------- registro de secciones en el panel ---------- */
+const ICONS = {
+  cli: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
+  inv: '<path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/>',
+  quo: '<path d="M7 3h8l4 4v14H7z"/><path d="M15 3v4h4"/><path d="M10 12h6M10 16h6"/>',
+  com: '<path d="M3 4h3l2 11h11l2-8H7"/><circle cx="10" cy="19" r="1.6"/><circle cx="17" cy="19" r="1.6"/>',
+  prov: '<path d="M3 17V7h11v10"/><path d="M14 10h4l3 3v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>',
+  caja: '<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M7 8V5h10v3"/><path d="M8 14h8"/>',
+  emp: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.3-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c2 .7 3.2 2.5 3.6 5.2"/>',
+  gui: '<path d="M3 6h11v10H3z"/><path d="M14 9h4l3 3v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/><path d="M6 9h5M6 12h3"/>',
+};
+const MODS = [
+  ['cli', SIMPLE.cli.title, SIMPLE.cli.help, () => renderSimple('cli')],
+  ['inv', 'Inventario', 'Stock de cada producto. Las compras lo suben y las boletas emitidas lo bajan solas; también puedes registrar entradas, salidas y ajustes.', renderInv],
+  ['quo', 'Cotizaciones', 'Presupuestos para tus clientes. Se imprimen o envían, y con un clic pasan a boleta o factura.', renderQuo],
+  ['com', 'Compras', 'Lo que le compras a tus proveedores. Cada compra sube el stock.', renderCom],
+  ['prov', SIMPLE.prov.title, SIMPLE.prov.help, () => renderSimple('prov')],
+  ['caja', 'Caja', 'Apertura y cierre de caja por empleado, con ventas, ingresos y egresos del día.', renderCaja],
+  ['emp', SIMPLE.emp.title, SIMPLE.emp.help, () => renderSimple('emp')],
+  ['gui', 'Guías de remisión', 'Guías para trasladar mercadería: se registran e imprimen.', renderGui],
+];
+const nav = admin.querySelector('.adm-nav'), main = admin.querySelector('.adm-main');
+nav.insertAdjacentHTML('beforeend', '<p class="adm-nav-h">Gestión</p>' + MODS.map(([k, t]) => `<button type="button" data-view="${k}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg><span>${esc(t)}</span></button>`).join(''));
+main.insertAdjacentHTML('beforeend', MODS.map(([k]) => `<section data-v="${k}" id="gv_${k}" hidden></section>`).join(''));
+MODS.forEach(([k, t, h, fn]) => { VIEWS[k] = [t, h]; nav.querySelector(`[data-view="${k}"]`).addEventListener('click', () => aGo(k)); });
+const RENDER = Object.fromEntries(MODS.map(([k, , , fn]) => [k, fn]));
+const baseGo = aGo;
+aGo = function(v){ baseGo(v); if (RENDER[v]) RENDER[v](); };
+})();
