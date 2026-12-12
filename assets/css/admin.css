@@ -434,7 +434,7 @@ select.a-in{padding-right:34px}
 .g-caja-act .btn{height:48px;padding:0 20px;font-size:15px}
 /* editor de productos en formularios */
 .g-lines{display:flex;flex-direction:column;gap:8px}
-.g-ln{display:grid;grid-template-columns:minmax(0,1fr) 80px 110px 90px 36px;gap:8px;align-items:center}
+.g-ln{display:grid;grid-template-columns:minmax(0,1fr) 112px 70px 96px 90px 36px;gap:8px;align-items:center}
 .g-ln .a-in{height:40px;padding:0 10px;font-size:14px}
 .g-lh{font-size:12.5px;font-weight:600;color:var(--muted)}
 .g-ln .lsum{text-align:right;font-weight:600;font-size:14px}
@@ -456,9 +456,26 @@ select.a-in{padding-right:34px}
   .g-row-act{grid-column:1 / -1;justify-content:flex-start}
   .g-row-act .btn.pri{flex:1}
   .g-row-c{grid-template-columns:minmax(0,1fr) auto}
-  .g-ln{grid-template-columns:1fr 64px 84px 32px}
-  .g-ln .lsum{display:none}
+  .g-ln{grid-template-columns:1.25fr .75fr 1fr 36px;row-gap:6px;padding:10px;border:1px solid var(--line);border-radius:12px}
+  .g-ln>[data-l=name]{grid-column:1 / -1}
+  .g-ln .lsum{grid-column:1 / -1;order:9;text-align:right;font-size:13px}
+  .g-lh{display:none}
   .g-caja-form{grid-template-columns:1fr}
   .g-caja-act .btn{flex:1 1 calc(50% - 10px)}
 }
 .b-cur{max-width:240px;margin-bottom:10px}
+
+/* cotización: totales y contacto */
+.g-qtot{flex:none;margin:14px 0 6px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#fff}
+.g-qtot div{display:flex;justify-content:space-between;padding:9px 14px;font-size:14px;border-top:1px solid var(--line)}
+.g-qtot div:first-child{border-top:0}
+.g-qtot .big{background:var(--green-soft);font-size:16px}
+.g-qtot .big b{color:var(--green)}
+.g-det{flex:none;margin:12px 0;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:#FBFAF6}
+.g-det>summary{cursor:pointer;padding:12px 0;font-weight:600;font-size:14px}
+.g-det[open]>summary{border-bottom:1px solid var(--line);margin-bottom:12px}
+.g-det .hint{margin:8px 0 12px}
+.g-intro{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;margin-bottom:16px;border-radius:14px;background:#F1F7EF;border:1px solid #D5E8CE;font-size:14px;color:#33402f}
+.g-intro .ic{flex:none;width:20px;height:20px;color:var(--green);margin-top:1px}
+.g-intro b{color:var(--ink)}
+.panel-b>.g-lines,.panel-b>.grid2,.panel-b>.g-total,.panel-b>.hint{flex-shrink:0}

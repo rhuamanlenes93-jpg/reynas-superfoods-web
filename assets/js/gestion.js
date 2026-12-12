@@ -157,33 +157,51 @@ async function renderSimple(key){
   await load();
 }
 
-/* ---------- líneas de productos (cotizaciones, compras, guías) ---------- */
+/* ---------- líneas de productos (cotizaciones, compras, guías) ----------
+   El producto se escribe libre o se elige del inventario (sugerencias con su precio). Cada línea lleva su unidad (códigos SUNAT). */
+const UNITS = [['NIU','Unidad','UND'],['KGM','Kilogramo','KG'],['SA','Saco','SACO'],['BX','Caja','CAJA'],['TNE','Tonelada','TN'],['BG','Bolsa','BOLSA'],['PK','Paquete','PAQ'],['ZZ','Servicio','SERV']];
+const uShort = c => (UNITS.find(u => u[0] === c) || [, , 'UND'])[2];
+const uOpts = sel => UNITS.map(([c, t]) => `<option value="${c}"${(sel || 'NIU') === c ? ' selected' : ''}>${t}</option>`).join('');
 function linesHTML(items, priceLabel = 'Precio c/u', cur = 'PEN'){
-  return `<div class="g-lines" data-glines><div class="g-ln g-lh"><span>Producto</span><span>Cant.</span><span>${priceLabel}</span><span>Importe</span><span></span></div>
+  return `<datalist id="gProdList">${PRODS.map(p => `<option value="${esc(p.name)}">${p.price != null ? 'S/ ' + S2(Number(p.price)) : ''}</option>`).join('')}</datalist>
+    <div class="g-lines" data-glines><div class="g-ln g-lh"><span>Producto o servicio</span><span>Unidad</span><span>Cant.</span><span>${priceLabel}</span><span>Importe</span><span></span></div>
     ${(items.length ? items : [{}]).map(lineHTML).join('')}</div>
     <button class="btn ghost sm" type="button" data-gadd>${ico('plus')}Agregar línea</button>
+    <p class="hint">Escribe el producto o elige uno de tu inventario: el precio se llena solo y lo puedes cambiar.</p>
     <div class="g-total">Total: <b data-gtotal data-cur="${esc(cur)}">S/ 0.00</b></div>`;
 }
-const lineHTML = (l = {}) => `<div class="g-ln"><select class="a-in" data-l="pid">${prodOpts(l.pid)}</select>
+const lineHTML = (l = {}) => `<div class="g-ln" data-pid="${esc(l.pid || '')}"><input class="a-in" data-l="name" list="gProdList" value="${esc(l.name || '')}" placeholder="Ej.: Harina de lúcuma (saco x 25 kg)" maxlength="250" aria-label="Producto o servicio">
+  <select class="a-in" data-l="unit" aria-label="Unidad">${uOpts(l.unit)}</select>
   <input class="a-in" data-l="qty" inputmode="decimal" value="${esc(l.qty ?? 1)}" aria-label="Cantidad">
-  <input class="a-in" data-l="price" inputmode="decimal" value="${esc(l.price ?? '')}" placeholder="0.00" aria-label="Precio">
+  <input class="a-in" data-l="price" inputmode="decimal" value="${l.price != null && l.price !== '' ? esc(S2(Number(l.price))) : ''}" placeholder="0.00" aria-label="Precio">
   <span class="lsum"></span><button class="btn icon" type="button" data-gldel aria-label="Quitar línea">${ico('x')}</button></div>`;
-function wireLines(priceKey = 'price'){
+const prodByName = n => { const k = norm(String(n || '').trim()); return k ? PRODS.find(p => norm(p.name) === k) : null; };
+function wireLines(priceKey = 'price', onCalc){
   const wrap = gForm.querySelector('[data-glines]');
-  const calc = () => { let t = 0; wrap.querySelectorAll('.g-ln:not(.g-lh)').forEach(r => { const s = num(r.querySelector('[data-l=qty]').value) * num(r.querySelector('[data-l=price]').value); t += s; r.querySelector('.lsum').textContent = (CUR[gForm.querySelector('[data-gtotal]').dataset.cur] || 'S/') + ' ' + S2(s); }); const tt = gForm.querySelector('[data-gtotal]'); tt.textContent = (CUR[tt.dataset.cur] || 'S/') + ' ' + S2(t); };
-  wrap.addEventListener('change', e => { if (e.target.matches('[data-l=pid]')){ const p = PRODS.find(x => x.id === e.target.value); const pr = e.target.closest('.g-ln').querySelector('[data-l=price]'); if (p && !pr.value) pr.value = p[priceKey] != null ? S2(Number(p[priceKey])) : ''; calc(); } });
-  wrap.addEventListener('input', calc);
+  const sym = () => CUR[gForm.querySelector('[data-gtotal]').dataset.cur] || 'S/';
+  const calc = () => { let t = 0; wrap.querySelectorAll('.g-ln:not(.g-lh)').forEach(r => { const s = num(r.querySelector('[data-l=qty]').value) * num(r.querySelector('[data-l=price]').value); t += s; r.querySelector('.lsum').textContent = sym() + ' ' + S2(s); }); gForm.querySelector('[data-gtotal]').textContent = sym() + ' ' + S2(t); onCalc?.(Math.round(t * 100) / 100); };
+  wrap.addEventListener('input', e => {
+    if (e.target.matches('[data-l=name]')){
+      const row = e.target.closest('.g-ln'), p = prodByName(e.target.value);
+      row.dataset.pid = p ? p.id : '';
+      const pr = row.querySelector('[data-l=price]');
+      if (p && !pr.value && p[priceKey] != null) pr.value = S2(Number(p[priceKey]));
+    }
+    calc();
+  });
+  wrap.addEventListener('change', calc);
   wrap.addEventListener('click', e => { if (e.target.closest('[data-gldel]')){ e.target.closest('.g-ln').remove(); calc(); } });
-  gForm.querySelector('[data-gadd]').addEventListener('click', () => { wrap.insertAdjacentHTML('beforeend', lineHTML()); calc(); });
-  calc();
+  gForm.querySelector('[data-gadd]').addEventListener('click', () => { wrap.insertAdjacentHTML('beforeend', lineHTML()); calc(); wrap.lastElementChild.querySelector('input').focus(); });
+  calc(); return calc;
 }
 function readLines(){
-  const ls = [...gForm.querySelectorAll('[data-glines] .g-ln:not(.g-lh)')].map(r => {
-    const pid = r.querySelector('[data-l=pid]').value, p = PRODS.find(x => x.id === pid);
-    return { pid, name: p ? p.name + (p.unit ? ` (${p.unit})` : '') : '', qty: num(r.querySelector('[data-l=qty]').value), price: num(r.querySelector('[data-l=price]').value) };
-  });
+  const ls = [...gForm.querySelectorAll('[data-glines] .g-ln:not(.g-lh)')].map(r => ({
+    ...(r.dataset.pid ? { pid: r.dataset.pid } : {}),
+    name: r.querySelector('[data-l=name]').value.trim(), unit: r.querySelector('[data-l=unit]').value,
+    qty: num(r.querySelector('[data-l=qty]').value), price: num(r.querySelector('[data-l=price]').value) }))
+    .filter(l => l.name || l.price);
   if (!ls.length) throw new Error('Agrega al menos un producto.');
-  if (ls.some(l => !l.pid)) throw new Error('Elige el producto en cada línea (o quita la línea vacía).');
+  if (ls.some(l => !l.name)) throw new Error('Escribe el nombre del producto en cada línea (o quita la línea vacía).');
   if (ls.some(l => !(l.qty > 0))) throw new Error('Cada línea necesita una cantidad mayor a 0.');
   return ls;
 }
@@ -201,8 +219,8 @@ function printDoc(title, code, rows, items, total, foot = '', sym = 'S/'){
     <div class="hd"><div><img src="${location.origin}/assets/img/logo-512.png" alt="" style="height:70px"><h1>${esc(e.razon_social || "REYNA'S SUPERFOODS S.A.C.")}</h1><div>${e.ruc ? 'RUC ' + esc(e.ruc) + '<br>' : ''}${esc(e.direccion || '')}</div></div>
     <div class="bx">${esc(title)}<br>${esc(code)}</div></div>
     <table class="meta">${rows.filter(r => r[1]).map(([k, v]) => `<tr><td><b>${esc(k)}</b></td><td>${esc(v)}</td></tr>`).join('')}</table>
-    <table><tr><th>Cant.</th><th>Descripción</th>${total != null ? '<th class="r">P. unit.</th><th class="r">Importe</th>' : ''}</tr>
-    ${items.map(i => `<tr><td>${esc(i.qty)}</td><td>${esc(i.name)}</td>${total != null ? `<td class="r">${S2(i.price)}</td><td class="r">${S2(i.qty * i.price)}</td>` : ''}</tr>`).join('')}</table>
+    <table><tr><th>Cant.</th><th>Unidad</th><th>Descripción</th>${total != null ? '<th class="r">P. unit.</th><th class="r">Importe</th>' : ''}</tr>
+    ${items.map(i => `<tr><td>${esc(i.qty)}</td><td>${uShort(i.unit)}</td><td>${esc(i.name)}</td>${total != null ? `<td class="r">${S2(i.price)}</td><td class="r">${S2(i.qty * i.price)}</td>` : ''}</tr>`).join('')}</table>
     ${total != null ? `<p class="tot">Total: ${sym} ${S2(total)}</p>` : ''}${foot}
     <p><button onclick="print()">Imprimir</button></p></body></html>`);
   w.document.close(); setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 400);
@@ -279,51 +297,150 @@ async function renderInv(){
 const QST = { pendiente:['amber','Pendiente','#E0A100'], aceptada:['blue','Aceptada','#2F6FD6'], facturada:['green','Facturada','#2E8B57'], anulada:['grey','Anulada','#9A9385'] };
 const CUR = { PEN:'S/', USD:'US$' };
 const cm = (v, c) => `${CUR[c] || 'S/'} ${S2(Number(v))}`;
+/* Datos privados del PDF de cotización (tabla quote_settings, solo administradores) */
+let QSET = null, LOGO = '/assets/img/logo-512.png';
+fetch(LOGO).then(r => r.ok ? r.blob() : null).then(b => { if (!b) return; const fr = new FileReader(); fr.onload = () => { LOGO = fr.result; }; fr.readAsDataURL(b); }).catch(() => {});
+async function loadQSet(){ if (QSET) return QSET; try { const r = await T('quote_settings', 'select=value&id=eq.1'); QSET = r[0]?.value || {}; } catch { QSET = {}; } return QSET; }
+const qDefaults = () => { const e = typeof empresa === 'object' && empresa ? empresa : {}; const q = QSET || {}; return { email: q.email || e.correo || '', phone: q.phone || '', seller: q.seller || '', seller_email: q.seller_email || '' }; };
+const parseAccounts = t => String(t || '').split('\n').map(l => l.split('|').map(x => x.trim())).filter(x => x[0]).map(([bank, type, number, note]) => ({ bank, type: type || '', number: number || '', note: note || '' }));
+const accountsText = a => (a || []).map(x => [x.bank, x.type, x.number, x.note].filter((v, i) => v || i < 3).join(' | ')).join('\n');
+// subtotal (sin IGV) − descuento = base; IGV 18 % opcional sobre la base
+const quoteTotals = (sub, disc, igvOn) => { const base = Math.max(0, Math.round((sub - disc) * 100) / 100); const igv = igvOn ? Math.round(base * 18) / 100 : 0; return { subtotal: Math.round(sub * 100) / 100, discount: disc, igv, total: Math.round((base + igv) * 100) / 100 }; };
+
+function printQuote(r){
+  const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver la cotización.', 'err'); return; }
+  const e = typeof empresa === 'object' && empresa ? empresa : {}, b = typeof billing === 'object' && billing ? billing : {};
+  const c = { ...qDefaults(), ...(r.contact || {}) }, sym = CUR[r.currency] || 'S/', m = v => `${sym} ${S2(Number(v) || 0)}`;
+  const rs = b.razon_social || e.razon_social || "REYNA'S SUPERFOODS S.A.C.", ruc = b.ruc || e.ruc || '', dir = b.direccion || e.direccion || '';
+  const accs = (QSET?.accounts || []);
+  const sub = r.subtotal ?? lineTotal(r.items), disc = Number(r.discount) || 0, igv = r.igv ?? 0;
+  w.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Cotización ${esc(r.code)}</title><style>
+    *{box-sizing:border-box}body{font:12.5px/1.45 Arial,Helvetica,sans-serif;color:#222;margin:0;padding:28px 34px}
+    .hd{display:grid;grid-template-columns:150px 1fr 210px;gap:18px;align-items:center;padding-bottom:16px;border-bottom:2px solid #3B6E3F}
+    .hd img{width:130px}.co{text-align:center}.co b{font-size:16px;display:block}.co small{color:#555;display:block}
+    .num{border:1px solid #3B6E3F;border-radius:6px;overflow:hidden;text-align:center}.num div:first-child{background:#5DA844;color:#fff;font-weight:700;padding:8px;letter-spacing:.5px}.num div:last-child{padding:8px;font-weight:700}
+    .two{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}.bx{border:1px solid #cfd6cc;border-radius:6px;padding:10px 12px}
+    .bx h4{margin:0 0 6px;color:#B03A2E;font-size:11px}.bx table td{padding:1px 6px 1px 0;vertical-align:top}.bx table td:first-child{font-weight:700;width:96px;font-size:11px}
+    .dt{margin-top:12px}.dt .g{display:grid;grid-template-columns:1fr 1fr;gap:2px 20px}
+    table.it{width:100%;border-collapse:collapse;margin-top:16px}table.it th{background:#2b2b2b;color:#fff;font-size:11px;padding:7px;text-align:left}table.it td{padding:7px;border-bottom:1px solid #e3e3e3}.r{text-align:right}
+    .ft{display:grid;grid-template-columns:1fr 250px;gap:16px;margin-top:14px;align-items:start}
+    .acc{border:1px solid #cfd6cc;border-radius:6px;overflow:hidden}.acc h4{margin:0;background:#eef2ec;padding:6px 10px;font-size:11px}.acc td{padding:4px 10px;font-size:11.5px}.acc .n{color:#B03A2E;font-weight:700}
+    .tt{border:1px solid #cfd6cc;border-radius:6px;overflow:hidden}.tt div{display:flex;justify-content:space-between;padding:6px 12px}.tt .big{background:#2b2b2b;color:#fff;font-weight:700;font-size:14px}
+    .sig{margin-top:26px}.obs{margin-top:12px}.foot{margin-top:30px;border-top:1px solid #ddd;padding-top:8px;text-align:center;color:#888;font-size:10.5px}
+    .bar{position:fixed;bottom:14px;right:14px}.bar button{font:inherit;padding:8px 14px;border-radius:8px;border:0;background:#3B6E3F;color:#fff;cursor:pointer}@media print{.bar{display:none}body{padding:0}}
+    </style></head><body><div class="bar"><button onclick="print()">Imprimir o guardar PDF</button></div>
+    <div class="hd"><img src="${LOGO.startsWith('data:') ? LOGO : location.origin + LOGO}" alt="Reyna's Superfoods"><div class="co"><b>${esc(rs)}</b><small>${esc(dir)}</small>${c.phone ? `<small><b>Atención al cliente:</b> ${esc(c.phone)}</small>` : ''}</div>
+    <div class="num"><div>COTIZACIÓN</div><div>${esc(r.code)}</div></div></div>
+    <div class="two"><div class="bx"><h4>EMISOR</h4><table><tr><td>Razón social:</td><td>${esc(rs)}</td></tr>${ruc ? `<tr><td>RUC:</td><td>${esc(ruc)}</td></tr>` : ''}${c.email ? `<tr><td>Correo:</td><td>${esc(c.email)}</td></tr>` : ''}${c.phone ? `<tr><td>Teléfono:</td><td>${esc(c.phone)}</td></tr>` : ''}</table></div>
+    <div class="bx"><h4>CLIENTE</h4><table><tr><td>Nombre:</td><td>${esc(r.customer_name || '-')}</td></tr><tr><td>${esc(DOCS[r.customer_doc_type] && r.customer_doc_type !== 'ninguno' ? DOCS[r.customer_doc_type] : 'Documento')}:</td><td>${esc(r.customer_doc || '-')}</td></tr><tr><td>Correo:</td><td>${esc(c.customer_email || '-')}</td></tr><tr><td>Teléfono:</td><td>${esc(c.customer_phone || '-')}</td></tr></table></div></div>
+    <div class="bx dt"><h4>DATOS DE LA COTIZACIÓN</h4><div class="g"><div><b>Fecha de emisión:</b> ${fDate(r.created_at || new Date())}</div><div><b>Condición de pago:</b> ${r.payment_type === 'credito' ? 'Crédito' : 'Contado'}</div>
+    <div><b>Validez de la oferta:</b> ${r.valid_days != null ? r.valid_days + ' días' : (r.valid_until ? 'hasta ' + fDate(r.valid_until) : '-')}</div><div><b>Moneda:</b> ${r.currency === 'USD' ? 'DÓLARES AMERICANOS' : 'SOLES'}</div></div></div>
+    <table class="it"><tr><th>N.°</th><th>Cant.</th><th>Unidad</th><th>Descripción</th><th class="r">Precio unit.</th><th class="r">Total</th></tr>
+    ${r.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.qty)}</td><td>${uShort(i.unit)}</td><td>${esc(i.name)}</td><td class="r">${m(i.price)}</td><td class="r">${m(i.qty * i.price)}</td></tr>`).join('')}</table>
+    <div class="ft"><div>${accs.length ? `<div class="acc"><h4>NÚMEROS DE CUENTA ${esc(rs)}</h4><table>${accs.map(a => `<tr><td><b>${esc(a.bank)}</b></td><td>${esc(a.type)}</td><td>${esc(a.number)}${a.note ? ` <span class="n">${esc(a.note)}</span>` : ''}</td></tr>`).join('')}</table></div>` : ''}
+    ${r.notes ? `<p class="obs"><b>Observaciones:</b> ${esc(r.notes)}</p>` : ''}</div>
+    <div class="tt"><div><span>Subtotal</span><span>${m(sub)}</span></div>${disc ? `<div><span>Descuento</span><span>− ${m(disc)}</span></div>` : ''}${r.with_igv !== false ? `<div><span>IGV (18 %)</span><span>${m(igv)}</span></div>` : ''}<div class="big"><span>TOTAL</span><span>${m(r.total)}</span></div></div></div>
+    <div class="sig">Atentamente,<br><br><b>${esc(c.seller || '')}</b>${c.seller_email ? '<br>' + esc(c.seller_email) : ''}</div>
+    <div class="foot">${[c.phone, location.host, ruc ? 'RUC ' + ruc : ''].filter(Boolean).map(esc).join('  ·  ')}</div></body></html>`);
+  w.document.close();
+}
+
 async function renderQuo(){
   const box = $('#gv_quo'); let sel = 'todas', rows = [], clients = [];
-  box.innerHTML = topBar('Buscar por cliente o número…', 'Nueva cotización') + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>';
+  box.innerHTML = `<div class="bar g-top"><label class="srch">${ico('search')}<input type="search" placeholder="Buscar por cliente o número…" data-gq aria-label="Buscar cotizaciones"></label>
+    <button class="btn sec" type="button" data-gqset>Datos del PDF</button><button class="btn pri" type="button" data-gnew>${ico('plus')}Nueva cotización</button></div>` + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>';
   const row = r => {
     const acts = [];
     if (['pendiente','aceptada'].includes(r.status)) acts.push('<button type="button" data-gedit>Editar</button>');
+    acts.push('<button type="button" data-gdup>Duplicar</button>');
     if (r.status === 'aceptada') acts.push('<button type="button" data-gdone>Marcar como facturada</button>');
     if (!['anulada','facturada'].includes(r.status)) acts.push('<button type="button" data-gvoid class="dan">Anular</button>');
     return `<article class="g-row" data-id="${r.id}">
       <div class="g-row-id"><b>${esc(r.code)}</b><small>${fDate(r.created_at)}</small></div>
-      <div class="g-row-main"><b>${esc(r.customer_name || 'Cliente sin nombre')}</b><small>${r.customer_doc ? esc((DOCS[r.customer_doc_type] || '') + ' ' + r.customer_doc) + ' · ' : ''}${r.items.length} ${r.items.length === 1 ? 'producto' : 'productos'}${r.valid_until && r.status === 'pendiente' ? ' · válida hasta ' + fDate(r.valid_until) : ''}</small></div>
+      <div class="g-row-main"><b>${esc(r.customer_name || 'Cliente sin nombre')}</b><small>${r.customer_doc ? esc((DOCS[r.customer_doc_type] || '') + ' ' + r.customer_doc) + ' · ' : ''}${r.items.length} ${r.items.length === 1 ? 'producto' : 'productos'} · ${r.payment_type === 'credito' ? 'crédito' : 'contado'}${r.with_igv === false ? ' · sin IGV' : ''}</small></div>
       <div class="g-row-amt">${cm(r.total, r.currency)}</div>
       <div><span class="pill ${QST[r.status][0]}">${QST[r.status][1]}</span></div>
-      <div class="g-row-act">${['pendiente','aceptada'].includes(r.status) ? '<button class="btn pri sm" type="button" data-gbill>Pasar a boleta / factura</button>' : ''}<button class="btn sec sm" type="button" data-gprint>${SVG(I.print)}Ver</button>${moreMenu(acts)}</div></article>`;
+      <div class="g-row-act">${['pendiente','aceptada'].includes(r.status) ? '<button class="btn pri sm" type="button" data-gbill>Pasar a boleta / factura</button>' : ''}<button class="btn sec sm" type="button" data-gprint>${SVG(I.print)}Ver PDF</button>${moreMenu(acts)}</div></article>`;
   };
   const draw = () => {
     const q = norm(box.querySelector('[data-gq]').value.trim());
     box.querySelector('[data-gchips]').innerHTML = rows.length ? chipsHTML([['todas', 'Todas', rows.length], ...Object.entries(QST).map(([k, v]) => [k, v[1] + 's', rows.filter(r => r.status === k).length, v[2]])], sel) : '';
     const rs = rows.filter(r => (sel === 'todas' || r.status === sel) && (!q || norm(`${r.code} ${r.customer_name || ''} ${r.customer_doc || ''}`).includes(q)));
-    box.querySelector('[data-glist]').innerHTML = !rows.length ? emptyHTML(SVG('<path d="M7 3h8l4 4v14H7z"/><path d="M15 3v4h4"/><path d="M10 12h6M10 16h6"/>'), 'Todavía no hay cotizaciones', 'Arma un presupuesto con tus productos, imprímelo o mándalo por WhatsApp. Si el cliente acepta, lo pasas a boleta o factura con un clic.', 'Nueva cotización')
+    box.querySelector('[data-glist]').innerHTML = !rows.length ? emptyHTML(SVG('<path d="M7 3h8l4 4v14H7z"/><path d="M15 3v4h4"/><path d="M10 12h6M10 16h6"/>'), 'Todavía no hay cotizaciones', 'Arma un presupuesto con tus productos, descárgalo en PDF y envíalo por WhatsApp. Si el cliente acepta, lo pasas a boleta o factura con un clic.', 'Nueva cotización')
       : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay cotizaciones con ese filtro.</p>';
-    box.querySelector('[data-ghow]').innerHTML = rows.length < 3 ? stepsHTML('Así funciona una cotización', ['Toca <b>“Nueva cotización”</b>, elige el cliente y los productos.', 'Tócala en <b>“Ver”</b> para imprimirla o guardarla en PDF y enviarla.', 'Si el cliente acepta, toca <b>“Pasar a boleta / factura”</b> y se llena sola.']) : '';
+    box.querySelector('[data-ghow]').innerHTML = rows.length < 3 ? stepsHTML('Así funciona una cotización', ['Toca <b>“Nueva cotización”</b>, escribe el cliente y los productos.', 'Toca <b>“Ver PDF”</b> para guardarla o imprimirla y enviarla.', 'Si el cliente acepta, toca <b>“Pasar a boleta / factura”</b> y se llena sola.']) : '';
   };
-  const load = async () => { try { [rows, clients] = await Promise.all([T('quotes', 'select=*&order=created_at.desc&limit=1000'), T('customers', 'select=id,name,doc_type,doc_number&order=name.asc&limit=2000'), loadProds()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
-  const open = r => {
-    const valid = r?.valid_until || new Date(Date.now() - 5 * 3600e3 + 15 * 864e5).toISOString().slice(0, 10);
-    drawer(r ? `Editar ${r.code}` : 'Nueva cotización', `<h3 class="sub">Cliente</h3><div class="grid2">
-      <label class="af span2">Elegir un cliente guardado<select class="a-in" name="cid"><option value="">— O escribe sus datos abajo —</option>${clients.map(c => `<option value="${c.id}"${r?.customer_id === c.id ? ' selected' : ''}>${esc(c.name)}${c.doc_number ? ' · ' + esc(c.doc_number) : ''}</option>`).join('')}</select></label>
-      <label class="af">Documento<select class="a-in" name="dt">${Object.entries(DOCS).map(([k, v]) => `<option value="${k}"${(r?.customer_doc_type || 'dni') === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+  const load = async () => { try { [rows, clients] = await Promise.all([T('quotes', 'select=*&order=created_at.desc&limit=1000'), T('customers', 'select=id,name,doc_type,doc_number,phone,email&order=name.asc&limit=2000'), loadProds(), loadQSet()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+
+  const openSettings = async () => {
+    await loadQSet(); const d = qDefaults();
+    drawer('Datos del PDF de cotización', `<p class="hint">Salen en cada cotización. Puedes cambiarlos en una cotización puntual sin tocar estos. Solo los ve quien entra al panel.</p><div class="grid2">
+      <label class="af">Correo de contacto<input class="a-in" name="email" type="email" maxlength="120" value="${esc(d.email)}"></label>
+      <label class="af">Teléfono / WhatsApp<input class="a-in" name="phone" maxlength="30" value="${esc(d.phone)}"></label>
+      <label class="af">Vendedor (firma)<input class="a-in" name="seller" maxlength="120" value="${esc(d.seller)}" placeholder="Ej.: Flor Huamán"></label>
+      <label class="af">Correo del vendedor<input class="a-in" name="seller_email" type="email" maxlength="120" value="${esc(d.seller_email)}"></label>
+      <label class="af span2">Cuentas bancarias (una por línea)<textarea class="a-in" name="acc" rows="4" maxlength="1500" placeholder="BCP | Cta. Cte. Soles | 194-0000000-0-00&#10;BCP | CCI | 002-194-000000000000-00&#10;Banco de la Nación | Cta. Cte. | 00-000-000000 | Solo para detracción">${esc(accountsText(QSET.accounts))}</textarea><small>Formato: banco | tipo de cuenta | número | nota (opcional).</small></label></div>`, async () => {
+      const v = { email: gForm.email.value.trim(), phone: gForm.phone.value.trim(), seller: gForm.seller.value.trim(), seller_email: gForm.seller_email.value.trim(), accounts: parseAccounts(gForm.acc.value) };
+      await sb('/rest/v1/quote_settings?on_conflict=id', { method:'POST', auth:true, prefer:'resolution=merge-duplicates,return=minimal', body:{ id:1, value:v, updated_at:new Date().toISOString() } });
+      QSET = v; aMsg('Listo: los datos del PDF quedaron guardados.'); return true;
+    }, 'Guardar datos');
+  };
+
+  const open = (r, copy) => {
+    const d = qDefaults(), c = { ...d, ...(r?.contact || {}) };
+    const title = copy ? `Copia de ${r.code}` : r ? `Editar ${r.code}` : 'Nueva cotización';
+    drawer(title, `<h3 class="sub">Cliente</h3><datalist id="gCliList">${clients.map(x => `<option value="${esc(x.name)}">${esc(x.doc_number || '')}</option>`).join('')}</datalist><div class="grid2">
+      <label class="af span2">Nombre o razón social<input class="a-in" name="cname" list="gCliList" maxlength="200" value="${esc(r?.customer_name || '')}" placeholder="Escríbelo o elige uno de tus clientes guardados"></label>
+      <label class="af">Documento<select class="a-in" name="dt">${Object.entries(DOCS).map(([k, v]) => `<option value="${k}"${(r?.customer_doc_type || 'ruc') === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
       <label class="af">Número<input class="a-in" name="doc" maxlength="15" value="${esc(r?.customer_doc || '')}"></label>
-      <label class="af span2">Nombre o razón social<input class="a-in" name="cname" maxlength="200" value="${esc(r?.customer_name || '')}"></label></div>
-      <h3 class="sub">Productos</h3><div class="grid2"><label class="af">Moneda<select class="a-in" name="cur"><option value="PEN"${(r?.currency || 'PEN') === 'PEN' ? ' selected' : ''}>Soles (S/)</option><option value="USD"${r?.currency === 'USD' ? ' selected' : ''}>Dólares (US$)</option></select></label>
-      <label class="af">Válida hasta<input class="a-in" name="valid" type="date" value="${valid}"></label></div>${linesHTML(r?.items || [], 'Precio c/u', r?.currency || 'PEN')}
-      <label class="af">Notas para el cliente<input class="a-in" name="notes" maxlength="1000" value="${esc(r?.notes || '')}" placeholder="Ej.: precios incluyen IGV · envío a coordinar"></label>`, async () => {
+      <label class="af">Correo del cliente<input class="a-in" name="cmail" type="email" maxlength="120" value="${esc(c.customer_email || '')}"></label>
+      <label class="af">Teléfono del cliente<input class="a-in" name="cphone" maxlength="30" value="${esc(c.customer_phone || '')}"></label></div>
+      <h3 class="sub">Productos</h3>${linesHTML(r?.items || [], 'Precio c/u', r?.currency || 'PEN')}
+      <h3 class="sub">Condiciones</h3><div class="grid2">
+      <label class="af">Moneda<select class="a-in" name="cur"><option value="PEN"${(r?.currency || 'PEN') === 'PEN' ? ' selected' : ''}>Soles (S/)</option><option value="USD"${r?.currency === 'USD' ? ' selected' : ''}>Dólares (US$)</option></select></label>
+      <label class="af">Tipo de pago<select class="a-in" name="pay"><option value="contado">Contado</option><option value="credito"${r?.payment_type === 'credito' ? ' selected' : ''}>Crédito</option></select></label>
+      <label class="af">Validez de la oferta (días)<input class="a-in" name="vdays" inputmode="numeric" maxlength="3" value="${esc(r?.valid_days ?? 10)}"></label>
+      <label class="af">Descuento (monto)<input class="a-in" name="disc" inputmode="decimal" value="${r?.discount ? S2(Number(r.discount)) : ''}" placeholder="0.00"></label>
+      <label class="chk span2"><input type="checkbox" name="igvOn"${r?.with_igv === false ? '' : ' checked'}><span>Agregar IGV (18 %) al total. Desmárcalo si es un acuerdo sin factura.</span></label></div>
+      <div class="g-qtot" data-gqtot></div>
+      <details class="g-det"><summary>Contacto y vendedor que salen en esta cotización</summary><div class="grid2">
+      <label class="af">Correo<input class="a-in" name="email" type="email" maxlength="120" value="${esc(c.email)}"></label>
+      <label class="af">Teléfono<input class="a-in" name="phone" maxlength="30" value="${esc(c.phone)}"></label>
+      <label class="af">Vendedor<input class="a-in" name="seller" maxlength="120" value="${esc(c.seller)}"></label>
+      <label class="af">Correo del vendedor<input class="a-in" name="semail" type="email" maxlength="120" value="${esc(c.seller_email)}"></label></div>
+      <p class="hint">Cámbialos si cotizas a nombre de otra persona. Los datos de siempre se editan en “Datos del PDF”.</p></details>
+      <label class="af">Observaciones para el cliente<textarea class="a-in" name="notes" rows="2" maxlength="1000" placeholder="Ej.: envío a coordinar · entrega en 48 h">${esc(r?.notes || '')}</textarea></label>`, async () => {
       let ls; try { ls = readLines(); } catch (err) { return bad(err.message); }
-      const body = { customer_id: gForm.cid.value ? Number(gForm.cid.value) : null, customer_name: gForm.cname.value.trim() || null, customer_doc_type: gForm.dt.value,
-        customer_doc: gForm.dt.value === 'ninguno' ? null : (gForm.doc.value.trim() || null), items: ls, total: lineTotal(ls), currency: gForm.cur.value, valid_until: gForm.valid.value || null, notes: gForm.notes.value.trim() || null };
-      const saved = r ? (await UPD('quotes', r.id, body))[0] : (await INS('quotes', body))[0];
-      aMsg(`Listo: cotización ${saved?.code || ''} guardada.`); await load(); return true;
-    }, 'Guardar cotización');
-    gForm.cid.addEventListener('change', () => { const c = clients.find(x => String(x.id) === gForm.cid.value); if (c){ gForm.cname.value = c.name; gForm.dt.value = c.doc_type; gForm.doc.value = c.doc_number || ''; } });
-    gForm.cur.addEventListener('change', () => { gForm.querySelector('[data-gtotal]').dataset.cur = gForm.cur.value; gForm.querySelector('[data-glines]').dispatchEvent(new Event('input')); });
-    wireLines('price');
+      const vd = gForm.vdays.value.trim() === '' ? null : Math.round(num(gForm.vdays.value));
+      if (vd != null && (vd < 0 || vd > 365)) return bad('La validez va de 0 a 365 días.');
+      const tt = quoteTotals(lineTotal(ls), num(gForm.disc.value), gForm.igvOn.checked);
+      if (tt.discount > tt.subtotal) return bad('El descuento no puede ser mayor que el subtotal.');
+      const cname = gForm.cname.value.trim(), cl = clients.find(x => x.name === cname);
+      const body = { customer_id: cl ? cl.id : null, customer_name: cname || null, customer_doc_type: gForm.dt.value,
+        customer_doc: gForm.dt.value === 'ninguno' ? null : (gForm.doc.value.trim() || null), items: ls, currency: gForm.cur.value, payment_type: gForm.pay.value,
+        valid_days: vd, valid_until: vd != null ? new Date(Date.now() - 5 * 3600e3 + vd * 864e5).toISOString().slice(0, 10) : null,
+        with_igv: gForm.igvOn.checked, discount: tt.discount, subtotal: tt.subtotal, igv: tt.igv, total: tt.total, notes: gForm.notes.value.trim() || null,
+        contact: { email: gForm.email.value.trim(), phone: gForm.phone.value.trim(), seller: gForm.seller.value.trim(), seller_email: gForm.semail.value.trim(), customer_email: gForm.cmail.value.trim(), customer_phone: gForm.cphone.value.trim() } };
+      const saved = r && !copy ? (await UPD('quotes', r.id, body))[0] : (await INS('quotes', body))[0];
+      aMsg(`Listo: cotización ${saved?.code || ''} guardada.`); await load();
+      if (saved) printQuote(saved);
+      return true;
+    }, 'Guardar y ver PDF');
+    const sym = () => CUR[gForm.cur.value] || 'S/';
+    const showTot = sub => {
+      const tt = quoteTotals(sub ?? 0, num(gForm.disc.value), gForm.igvOn.checked);
+      gForm.querySelector('[data-gqtot]').innerHTML = `<div><span>Subtotal</span><b>${sym()} ${S2(tt.subtotal)}</b></div>${tt.discount ? `<div><span>Descuento</span><b>− ${sym()} ${S2(tt.discount)}</b></div>` : ''}<div><span>IGV (18 %)</span><b>${gForm.igvOn.checked ? sym() + ' ' + S2(tt.igv) : 'No incluye'}</b></div><div class="big"><span>Total</span><b>${sym()} ${S2(tt.total)}</b></div>`;
+    };
+    let lastSub = 0;
+    const recalc = wireLines('price', sub => { lastSub = sub; showTot(sub); });
+    gForm.querySelector('.g-total').hidden = true;
+    ['disc', 'igvOn'].forEach(k => gForm[k].addEventListener(k === 'disc' ? 'input' : 'change', () => showTot(lastSub)));
+    gForm.cur.addEventListener('change', () => { gForm.querySelector('[data-gtotal]').dataset.cur = gForm.cur.value; recalc(); });
+    gForm.cname.addEventListener('change', () => { const x = clients.find(y => y.name === gForm.cname.value.trim()); if (x){ gForm.dt.value = x.doc_type || 'dni'; gForm.doc.value = x.doc_number || ''; if (x.email && !gForm.cmail.value) gForm.cmail.value = x.email; if (x.phone && !gForm.cphone.value) gForm.cphone.value = x.phone; } });
   };
+
   box.querySelector('[data-gq]').addEventListener('input', draw);
+  box.querySelector('[data-gqset]').addEventListener('click', openSettings);
   box.addEventListener('click', async e => {
     if (e.target.closest('[data-gnew]')) return open(null);
     const ch = e.target.closest('[data-chip]'); if (ch){ sel = ch.dataset.chip; return draw(); }
@@ -331,15 +448,18 @@ async function renderQuo(){
     const r = rows.find(x => String(x.id) === el.dataset.id); if (!r) return;
     try {
       if (e.target.closest('[data-gedit]')) open(r);
-      if (e.target.closest('[data-gprint]')) printDoc('COTIZACIÓN', r.code, [['Cliente', r.customer_name || ''], ['Documento', r.customer_doc ? `${DOCS[r.customer_doc_type] || ''} ${r.customer_doc}` : ''], ['Fecha', fDate(r.created_at)], ['Válida hasta', fDate(r.valid_until)], ['Moneda', r.currency === 'USD' ? 'Dólares (US$)' : 'Soles (S/)'], ['Notas', r.notes || '']], r.items, r.total, '', CUR[r.currency] || 'S/');
+      if (e.target.closest('[data-gdup]')) open(r, true);
+      if (e.target.closest('[data-gprint]')) printQuote(r);
       if (e.target.closest('[data-gbill]')){
-        openBill({ code: r.code, customer_name: r.customer_name || '', items: r.items.map(i => ({ name: i.name, qty: i.qty, price: i.price, pid: i.pid })) });
+        // los precios de la cotización van sin IGV: en la boleta se ponen con IGV y con el descuento repartido
+        const sub = r.subtotal ?? lineTotal(r.items), f = sub > 0 ? Math.max(0, 1 - (Number(r.discount) || 0) / sub) : 1, k = (r.with_igv === false ? 1 : 1.18) * f;
+        openBill({ code: r.code, customer_name: r.customer_name || '', items: r.items.map(i => ({ name: i.name, qty: i.qty, price: Math.round(i.price * k * 100) / 100, pid: i.pid, unit: i.unit })) });
         if (r.customer_doc_type === 'ruc'){ $('#bForm').querySelector('[value="factura"]').checked = true; setDocOptions(); }
         else { $('#bDocT').value = r.customer_doc_type || 'dni'; setDocOptions(); }
         $('#bDoc').value = r.customer_doc || '';
         if ($('#bCur')) { $('#bCur').value = r.currency || 'PEN'; $('#bCur').dispatchEvent(new Event('change', { bubbles:true })); }
         if (r.status === 'pendiente'){ await UPD('quotes', r.id, { status:'aceptada' }); r.status = 'aceptada'; draw(); }
-        aMsg(`La cotización ${r.code} se copió a la boleta. Revisa y toca “Emitir”.`);
+        aMsg(`La cotización ${r.code} se copió a la ${r.customer_doc_type === 'ruc' ? 'factura' : 'boleta'}. Revisa y toca “Emitir”.`);
       }
       if (e.target.closest('[data-gdone]')){ await UPD('quotes', r.id, { status:'facturada' }); aMsg(`${r.code} marcada como facturada.`); await load(); }
       if (e.target.closest('[data-gvoid]') && confirm(`¿Anular la cotización ${r.code}?`)){ await UPD('quotes', r.id, { status:'anulada' }); aMsg(`${r.code} anulada.`); await load(); }
@@ -370,11 +490,11 @@ async function renderCom(){
       <label class="af">N.° de factura o guía del proveedor<input class="a-in" name="ref" maxlength="60" placeholder="Ej.: F001-2345"></label>
       <label class="af">Moneda<select class="a-in" name="cur"><option value="PEN">Soles (S/)</option><option value="USD">Dólares (US$)</option></select></label>
       <label class="af">Notas<input class="a-in" name="notes" maxlength="1000"></label></div>
-      <h3 class="sub">Productos comprados</h3>${linesHTML([], 'Costo c/u')}<p class="hint">Al guardar, el stock sube. Si la compra es en soles, el costo de cada producto también se actualiza.</p>`, async () => {
+      <h3 class="sub">Productos comprados</h3>${linesHTML([], 'Costo c/u')}<p class="hint">Al guardar, sube el stock de los productos de tu inventario. Si la compra es en soles, también se actualiza su costo.</p>`, async () => {
       let ls; try { ls = readLines(); } catch (err) { return bad(err.message); }
       const sup = sups.find(s => String(s.id) === gForm.sid.value), ref = gForm.ref.value.trim() || null, cur = gForm.cur.value;
       await INS('purchases', { supplier_id: sup ? sup.id : null, supplier_name: sup ? sup.name : null, doc_ref: ref, items: ls, total: lineTotal(ls), currency: cur, notes: gForm.notes.value.trim() || null });
-      for (const l of ls){
+      for (const l of ls.filter(x => x.pid)){
         await INS('stock_moves', { product_id: l.pid, qty: l.qty, kind:'compra', note: sup ? `Compra a ${sup.name}` : 'Compra', ref });
         if (l.price > 0 && cur === 'PEN') await sb(`/rest/v1/products?id=eq.${l.pid}`, { method:'PATCH', auth:true, body:{ cost: l.price } });
       }
@@ -539,7 +659,18 @@ const MODS = [
 ];
 const nav = admin.querySelector('.adm-nav'), main = admin.querySelector('.adm-main');
 nav.insertAdjacentHTML('beforeend', '<p class="adm-nav-h">Gestión</p>' + MODS.map(([k, t]) => `<button type="button" data-view="${k}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg><span>${esc(t)}</span></button>`).join(''));
-main.insertAdjacentHTML('beforeend', MODS.map(([k]) => `<section data-v="${k}" id="gv_${k}" hidden></section>`).join(''));
+const INTRO = {
+  cli: 'Tu <b>agenda de clientes</b>: teléfonos, correos y direcciones para dar seguimiento. <b>No es obligatorio</b> registrarlos para cotizar o facturar; si ya están aquí, sus datos se llenan solos al escribir su nombre.',
+  inv: 'Cuánto tienes de cada producto. <b>Sube solo</b> con cada compra y <b>baja solo</b> con cada boleta o factura emitida. Usa <b>Entrada</b> o <b>Salida</b> para mermas, muestras o mercadería que llegó sin compra, y <b>Ajustar</b> cuando cuentes el almacén.',
+  quo: 'Presupuestos para tus clientes con tu logo y tus cuentas. Escribe los productos libres o elígelos del inventario, con su unidad (kg, saco, caja, tonelada). El IGV se puede quitar con una casilla. Cuando el cliente acepte, toca <b>Pasar a boleta / factura</b>. En <b>Datos del PDF</b> guardas tu correo, teléfono, vendedor y cuentas bancarias.',
+  com: 'Lo que le compras a tus proveedores. Cada compra <b>sube el stock</b> de los productos de tu inventario y actualiza su costo, para que sepas cuánto ganas.',
+  prov: 'Tu <b>agenda de proveedores</b>: a quién le compras, su RUC y cómo contactarlo. Los eliges al registrar una compra.',
+  caja: 'El control del día por cada vendedor: se <b>abre</b> con el efectivo inicial, se registran las <b>ventas</b>, los otros ingresos y los gastos, y al <b>cerrar</b> te dice si cuadró. Yape, Plin y transferencias se anotan, pero no se cuentan como efectivo.',
+  emp: 'Los datos de tu equipo. Al abrir la caja eliges quién atiende, así sabes cuánto vendió cada uno.',
+  gui: 'El documento que acompaña la mercadería cuando la trasladas (a un cliente, entre locales o por agencia). Por ahora se registra e imprime; el envío a SUNAT se activa cuando el facturador lo permita.',
+};
+const INFO_IC = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>';
+main.insertAdjacentHTML('beforeend', MODS.map(([k]) => `<section data-v="${k}" hidden><div class="g-intro">${INFO_IC}<p><b>¿Para qué sirve?</b> ${INTRO[k]}</p></div><div id="gv_${k}"></div></section>`).join(''));
 MODS.forEach(([k, t, h, fn]) => { VIEWS[k] = [t, h]; nav.querySelector(`[data-view="${k}"]`).addEventListener('click', () => aGo(k)); });
 const RENDER = Object.fromEntries(MODS.map(([k, , , fn]) => [k, fn]));
 const baseGo = aGo;

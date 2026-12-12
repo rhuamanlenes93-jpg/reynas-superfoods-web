@@ -708,3 +708,20 @@ grant usage on sequence private.quote_seq, private.guide_seq to authenticated;
 alter table public.invoices  add column if not exists currency text not null default 'PEN' check (currency in ('PEN','USD'));
 alter table public.quotes    add column if not exists currency text not null default 'PEN' check (currency in ('PEN','USD'));
 alter table public.purchases add column if not exists currency text not null default 'PEN' check (currency in ('PEN','USD'));
+
+-- 19. Cotizaciones completas (aplicado 12/12/2026)
+alter table public.quotes
+  add column if not exists payment_type text not null default 'contado' check (payment_type in ('contado','credito')),
+  add column if not exists valid_days int check (valid_days between 0 and 365),
+  add column if not exists with_igv boolean not null default true,
+  add column if not exists discount numeric(12,2) not null default 0 check (discount >= 0),
+  add column if not exists subtotal numeric(12,2),
+  add column if not exists igv numeric(12,2),
+  add column if not exists contact jsonb not null default '{}'::jsonb;
+-- Datos privados del PDF (cuentas bancarias, contacto, vendedor). Solo administradores; NO va en settings (que es público).
+create table if not exists public.quote_settings (id int primary key default 1 check (id = 1), value jsonb not null default '{}'::jsonb, updated_at timestamptz not null default now());
+alter table public.quote_settings enable row level security;
+drop policy if exists quote_settings_admin on public.quote_settings;
+create policy quote_settings_admin on public.quote_settings for all to authenticated using ((select private.is_admin())) with check ((select private.is_admin()));
+grant select, insert, update on public.quote_settings to authenticated;
+revoke all on public.quote_settings from anon;
