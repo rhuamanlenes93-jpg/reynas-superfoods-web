@@ -725,3 +725,12 @@ drop policy if exists quote_settings_admin on public.quote_settings;
 create policy quote_settings_admin on public.quote_settings for all to authenticated using ((select private.is_admin())) with check ((select private.is_admin()));
 grant select, insert, update on public.quote_settings to authenticated;
 revoke all on public.quote_settings from anon;
+
+-- 20. Gestión fase 2 (aplicado 12/12/2026): dirección de entrega, guía completa, gastos, sucursales,
+--     empleados con documentos (bucket privado "empleados") y usuarios vendedores (tabla staff + Edge Function gestionar-usuarios).
+--     El SQL completo se aplicó desde Supabase como migración "gestion_fase2". Resumen:
+--     invoices.delivery_address · dispatch_guides(+customer_doc_type, related_doc, gross_weight, weight_unit, transport_mode,
+--     carrier_ruc, carrier_mtc, driver_doc, driver_license, delivery_date, origin_ubigeo, destination_ubigeo)
+--     employees(+address, email, documents) · tablas expenses, branches, staff (RLS solo admin)
+--     private.is_staff(), private.staff_employee() · políticas *_staff para caja (solo la suya), cotizaciones, clientes (ver/crear),
+--     su propio empleado y quote_settings (solo leer) · bucket "empleados" privado (solo admin, 10 MB, PDF/JPG/PNG/WebP).

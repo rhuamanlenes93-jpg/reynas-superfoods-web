@@ -169,12 +169,13 @@ document.body.insertAdjacentHTML('beforeend', `
           <h3>Así se emite una boleta</h3>
           <ol class="steps3">
             <li><b>1</b><span>El cliente te escribe por WhatsApp y te paga.</span></li>
-            <li><b>2</b><span>Aquí toca <b>“Nueva boleta”</b> y elige su pedido por el código (R-…) para llenarla sola.</span></li>
+            <li><b>2</b><span>Toca <b>“Nueva boleta”</b>, escribe el DNI o RUC del cliente y sus productos (libres o de tu inventario). Desde <b>Pedidos</b> o <b>Cotizaciones</b> se llena sola.</span></li>
             <li><b>3</b><span>Revisa los datos y toca <b>“Emitir boleta”</b>. Aparece aquí con su PDF.</span></li>
           </ol>
         </div>
         <div class="box">
           <div class="box-h"><h3>Comprobantes emitidos</h3><button class="btn sec" type="button" id="bNew">${ico('plus')}Nueva boleta</button></div>
+          <div class="b-fil" id="bFil"></div>
           <div id="bList"></div>
         </div>
         <form class="box" id="bCfg">
@@ -232,7 +233,7 @@ document.body.insertAdjacentHTML('beforeend', `
           <label><input type="radio" name="bType" value="boleta" checked><span>Boleta<small>Para personas</small></span></label>
           <label><input type="radio" name="bType" value="factura"><span>Factura<small>Para empresas con RUC</small></span></label>
         </div>
-        <label class="af">Llenar con un pedido del historial<select class="a-in" id="bFrom"></select><small>Opcional. Copia los productos y el nombre del pedido que elijas.</small></label>
+        <label class="af" hidden>Llenar con un pedido del historial<select class="a-in" id="bFrom"></select><small>Opcional. Copia los productos y el nombre del pedido que elijas.</small></label>
         <h3 class="sub">Datos del cliente</h3>
         <div class="grid2">
           <label class="af">Documento<select class="a-in" id="bDocT"></select></label>
@@ -240,7 +241,10 @@ document.body.insertAdjacentHTML('beforeend', `
           <label class="af span2"><span id="bNameL">Nombre completo</span><input class="a-in" id="bName"></label>
           <label class="af span2" id="bAddrW" hidden>Dirección fiscal<input class="a-in" id="bAddr"></label>
         </div>
+        <label class="chk"><input type="checkbox" id="bDelOn"><span>Indicar la dirección donde se entrega el bien o se presta el servicio</span></label>
+        <label class="af" id="bDelW" hidden>Dirección de entrega<input class="a-in" id="bDel" maxlength="300" placeholder="Ej.: Parcela II, Mz. D2 Lt. 01, Villa El Salvador"></label>
         <h3 class="sub">Productos</h3>
+        <datalist id="bProdList"></datalist>
         <label class="af b-cur">Moneda<select class="a-in" id="bCur"><option value="PEN">Soles (S/)</option><option value="USD">Dólares (US$)</option></select></label>
         <div class="lines-a" id="bLines"></div>
         <button class="btn ghost" type="button" id="bAddL">${ico('plus')}Agregar otra línea</button>
@@ -257,6 +261,7 @@ const admin = $('#admin'), aLogin = $('#aLogin'), aApp = $('#aApp'), aForm = $('
 const aList = $('#aList'), aQ = $('#aQ');
 let editing = null, formImg = '', aProducts = [], aOrders = [], aInvoices = [], billing = {}, apiReady = null;
 let empresa = {}, aComplaints = null;
+let bMonth = 'todos', bKind = 'todos', bQ = '';
 let view = 'home', catSel = 'Todas', ordSel = 'todos', txtSel = null, aCart = [], dRange = 30;
 const aById = id => aProducts.find(p => p.id === id);
 const CAT_C = COLORS;
@@ -291,7 +296,16 @@ function aMsg(t, kind = 'ok'){
   m.textContent = t; m.className = 'adm-msg ' + kind; m.hidden = false;
   if (kind !== 'err') msgT = setTimeout(() => { m.hidden = true; }, 4500);
 }
-async function isAdminUser(){ try { return (await sb('/rest/v1/admins?select=user_id', { auth:true })).length > 0; } catch { return false; } }
+// Rol de quien entra: 'admin' (todo el panel) o 'staff' (vendedor: caja, cotizaciones, clientes e inventario)
+let aRole = null;
+const STAFF_VIEWS = ['caja', 'quo', 'cli', 'inv'];
+async function isAdminUser(){
+  aRole = null;
+  try { if ((await sb('/rest/v1/admins?select=user_id', { auth:true })).length > 0) aRole = 'admin'; } catch {}
+  if (!aRole) try { if ((await sb('/rest/v1/staff?select=user_id&active=is.true', { auth:true })).length > 0) aRole = 'staff'; } catch {}
+  admin.classList.toggle('is-staff', aRole === 'staff');
+  return !!aRole;
+}
 
 /* ---------- abrir / cerrar / sesión ---------- */
 async function adminOpen(){
@@ -317,13 +331,14 @@ $('#aLoginForm').addEventListener('submit', async e => {
     const r = await fetch(SB.supabaseUrl + '/auth/v1/token?grant_type=password', { method:'POST', headers:{ apikey: SB.supabaseKey, 'Content-Type':'application/json' }, body: JSON.stringify({ email: $('#aEmail').value.trim(), password: $('#aPass').value }) });
     if (!r.ok) throw new Error('auth');
     const s = await r.json(); if (!s || !s.access_token) throw new Error('auth'); keepSession(s);
-    if (!(await isAdminUser())){ dropSession(); $('#aErr').textContent = 'Esta cuenta no tiene permiso para administrar la tienda.'; return; }
+    if (!(await isAdminUser())){ dropSession(); $('#aErr').textContent = 'Esta cuenta no tiene permiso para entrar al panel (o su acceso está pausado).'; return; }
     try { localStorage.setItem('reynas.adminEmail', s.user?.email || ''); } catch {}
     $('#aErr').textContent = ''; $('#aPass').value = ''; setEye(false);
     aLogin.hidden = true; aApp.hidden = false; renderAdmin();
   } catch { $('#aErr').textContent = 'Correo o contraseña incorrectos.'; $('#aPass').select(); }
 });
 $('#aOut').addEventListener('click', () => {
+  aRole = null; admin.classList.remove('is-staff');
   if (session) fetch(SB.supabaseUrl + '/auth/v1/logout', { method:'POST', headers:{ apikey: SB.supabaseKey, Authorization: 'Bearer ' + session.access_token } }).catch(() => {});
   dropSession(); adminClose();
 });
@@ -340,6 +355,7 @@ const VIEWS = {
   bill: ['Facturación', 'Boletas y facturas electrónicas de tus ventas.'],
 };
 function aGo(v){
+  if (aRole === 'staff' && !STAFF_VIEWS.includes(v)) v = 'caja';
   view = v;
   admin.querySelectorAll('.adm-nav [data-view]').forEach(b => b.toggleAttribute('aria-current', b.dataset.view === v));
   admin.querySelectorAll('[data-v]').forEach(s => { s.hidden = s.dataset.v !== v; });
@@ -353,6 +369,11 @@ admin.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () 
 
 async function renderAdmin(){
   try { const em = localStorage.getItem('reynas.adminEmail'); if (em) $('#aUser').textContent = em; } catch {}
+  if (aRole === 'staff'){
+    if (!STAFF_VIEWS.includes(view)) view = 'caja';
+    try { const st = await sb('/rest/v1/settings?select=key,value'); billing = (st.find(x => x.key === 'billing') || {}).value || {}; empresa = (st.find(x => x.key === 'empresa') || {}).value || {}; } catch {}
+    aGo(view); return;
+  }
   aGo(view);
   try {
     const [rows, os, st, inv, ce, lr] = await Promise.all([
@@ -779,8 +800,25 @@ function renderBilling(){
   $('#cSb').value = billing.serie_boleta || 'B002'; $('#cSf').value = billing.serie_factura || 'F002';
   $('#cIgv').value = billing.igv_type || 'gravado'; $('#cAmb').value = billing.ambiente || 'pruebas';
   const box = $('#bList');
-  if (!aInvoices.length){ box.innerHTML = '<p class="aempty">Todavía no hay comprobantes. Los emites desde <b>Pedidos</b> cuando un cliente te paga.</p>'; return; }
-  box.innerHTML = `<div class="tbl"><div class="tr th"><span>Fecha</span><span>Comprobante</span><span>Cliente</span><span>Total</span><span>Estado</span><span></span></div>${aInvoices.map(i => {
+  if (!aInvoices.length){ $('#bFil').innerHTML = ''; box.innerHTML = '<p class="aempty">Todavía no hay comprobantes. Toca <b>“Nueva boleta”</b> o emítelos desde <b>Pedidos</b> o <b>Cotizaciones</b>.</p>'; return; }
+  const mk = i => new Date(new Date(i.created_at).getTime() - 5 * 3600e3).toISOString().slice(0, 7);
+  const months = [...new Set(aInvoices.map(mk))].sort().reverse();
+  if (bMonth !== 'todos' && !months.includes(bMonth)) bMonth = 'todos';
+  const mName = k => new Intl.DateTimeFormat('es-PE', { month:'long', year:'numeric' }).format(new Date(k + '-15T12:00:00'));
+  const list = aInvoices.filter(i => (bMonth === 'todos' || mk(i) === bMonth) && (bKind === 'todos' || i.doc_type === bKind) && (!bQ || (`${i.series || ''}-${i.number || ''} ${i.customer_name || ''} ${i.customer_doc || ''}`).toLowerCase().includes(bQ)));
+  const ok = list.filter(i => i.status === 'aceptado'), sum = c => ok.filter(i => (i.currency || 'PEN') === c).reduce((s, i) => s + Number(i.total), 0);
+  if (!$('#bFil').dataset.ready){
+    $('#bFil').dataset.ready = '1';
+    $('#bFil').innerHTML = `<div class="b-fil-row"><label class="srch">${ico('search')}<input type="search" id="bQ" placeholder="Buscar por número, cliente o documento…" aria-label="Buscar comprobantes"></label>
+      <select class="a-in" id="bMon" aria-label="Mes"></select><select class="a-in" id="bKind" aria-label="Tipo"><option value="todos">Boletas y facturas</option><option value="boleta">Solo boletas</option><option value="factura">Solo facturas</option></select></div><p class="b-sum" id="bSum"></p>`;
+    $('#bQ').addEventListener('input', e => { bQ = e.target.value.trim().toLowerCase(); renderBilling(); });
+    $('#bMon').addEventListener('change', e => { bMonth = e.target.value; renderBilling(); });
+    $('#bKind').addEventListener('change', e => { bKind = e.target.value; renderBilling(); });
+  }
+  $('#bMon').innerHTML = '<option value="todos">Todos los meses</option>' + months.map(k => `<option value="${k}"${k === bMonth ? ' selected' : ''}>${mName(k).replace(/^./, c => c.toUpperCase())}</option>`).join('');
+  $('#bSum').innerHTML = `<b>${list.length}</b> ${list.length === 1 ? 'comprobante' : 'comprobantes'}${bMonth !== 'todos' ? ' en ' + mName(bMonth) : ''} · emitido: <b>${money(sum('PEN'))}</b>${sum('USD') ? ` y <b>US$ ${sum('USD').toFixed(2)}</b>` : ''}`;
+  if (!list.length){ box.innerHTML = '<p class="aempty">No hay comprobantes con ese filtro.</p>'; return; }
+  box.innerHTML = `<div class="tbl"><div class="tr th"><span>Fecha</span><span>Comprobante</span><span>Cliente</span><span>Total</span><span>Estado</span><span></span></div>${list.map(i => {
     const [lab, col] = INV_ST[i.status] || [i.status, 'grey'];
     const num = i.number ? `${i.series}-${i.number}` : (i.doc_type === 'factura' ? 'Factura' : 'Boleta') + ' (sin número)';
     return `<div class="tr" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${i.doc_type === 'factura' ? 'Factura' : 'Boleta'}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${i.currency === 'USD' ? 'US$ ' + Number(i.total).toFixed(2) : money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span></span><span class="aacts">${pdfBtn(i)}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button><button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>` : ''}</span></div>`;
@@ -819,7 +857,7 @@ function setDocOptions(){
   $('#bDoc').disabled = $('#bDocT').value === 'ninguno'; $('#bGo').textContent = fac ? 'Emitir factura' : 'Emitir boleta';
   $('#bTitle').textContent = (fac ? 'Emitir factura' : 'Emitir boleta') + (billOrder ? ` · pedido ${oCode(billOrder)}` : '');
 }
-const lineRow = (l = { name:'', qty:1, price:'' }) => `<div class="ln" data-pid="${esc(l.pid || '')}"><input class="a-in" data-l="name" value="${esc(l.name)}" placeholder="Producto" aria-label="Producto"><input class="a-in" data-l="qty" inputmode="decimal" value="${esc(l.qty)}" aria-label="Cantidad"><input class="a-in" data-l="price" inputmode="decimal" value="${esc(l.price)}" placeholder="Precio" aria-label="Precio unitario"><span class="lsum"></span><button class="btn icon" type="button" data-ldel aria-label="Quitar línea">${ico('x')}</button></div>`;
+const lineRow = (l = { name:'', qty:1, price:'' }) => `<div class="ln" data-pid="${esc(l.pid || '')}"><input class="a-in" data-l="name" list="bProdList" value="${esc(l.name)}" placeholder="Escribe o elige de tu inventario" aria-label="Producto"><input class="a-in" data-l="qty" inputmode="decimal" value="${esc(l.qty)}" aria-label="Cantidad"><input class="a-in" data-l="price" inputmode="decimal" value="${esc(l.price)}" placeholder="Precio" aria-label="Precio unitario"><span class="lsum"></span><button class="btn icon" type="button" data-ldel aria-label="Quitar línea">${ico('x')}</button></div>`;
 const readLines = () => [...$('#bLines').querySelectorAll('.ln:not(.lh)')].map(r => ({ ...(r.dataset.pid ? { pid: r.dataset.pid } : {}), name: r.querySelector('[data-l="name"]').value.trim(), qty: Number(r.querySelector('[data-l="qty"]').value.replace(',', '.')) || 0, price: Number(r.querySelector('[data-l="price"]').value.replace(',', '.')) || 0 }));
 const bMoney = v => ($('#bCur').value === 'USD' ? 'US$ ' : 'S/ ') + Number(v).toFixed(2);
 function calcTotals(){
@@ -855,6 +893,8 @@ function openBill(o){
   if (pend){ aGo('bill'); aMsg('Este pedido ya tiene una boleta preparada. Tócala en la lista para emitirla.'); return; }
   $('#bForm').reset(); $('#bForm').querySelector('[value="boleta"]').checked = true; setDocOptions();
   $('#bDoc').value = ''; $('#bAddr').value = ''; $('#bErr').textContent = ''; $('#bCur').value = 'PEN';
+  $('#bDelOn').checked = false; $('#bDelW').hidden = true; $('#bDel').value = '';
+  $('#bProdList').innerHTML = aProducts.filter(p => !p.example).map(p => `<option value="${esc(p.name)}">${p.price !== '' ? 'S/ ' + Number(p.price).toFixed(2) : ''}</option>`).join('');
   renderBillFrom(o); fillFromOrder(o); bModal.hidden = false; setTimeout(() => $('#bDoc').focus(), 30);
 }
 $('#bNew').addEventListener('click', () => openBill(null));
@@ -863,7 +903,13 @@ $('#bForm').addEventListener('change', e => { if (e.target.name === 'bType' || e
 $('#bLines').addEventListener('input', calcTotals);
 $('#bCur').addEventListener('change', calcTotals);
 // si cambian el nombre del producto, la línea deja de estar vinculada al inventario
-$('#bLines').addEventListener('input', e => { if (e.target.matches('[data-l="name"]')) e.target.closest('.ln').dataset.pid = ''; });
+$('#bLines').addEventListener('input', e => {
+  if (!e.target.matches('[data-l="name"]')) return;
+  const row = e.target.closest('.ln'), k = e.target.value.trim().toLowerCase(), p = k ? aProducts.find(x => x.name.toLowerCase() === k) : null;
+  row.dataset.pid = p ? p.id : '';
+  const pr = row.querySelector('[data-l="price"]'); if (p && !pr.value && p.price !== '') { pr.value = Number(p.price).toFixed(2); calcTotals(); }
+});
+$('#bDelOn').addEventListener('change', () => { $('#bDelW').hidden = !$('#bDelOn').checked; if ($('#bDelOn').checked) $('#bDel').focus(); });
 $('#bLines').addEventListener('click', e => { if (e.target.closest('[data-ldel]')){ e.target.closest('.ln').remove(); calcTotals(); } });
 $('#bAddL').addEventListener('click', () => { $('#bLines').insertAdjacentHTML('beforeend', lineRow()); calcTotals(); });
 $('#bForm').addEventListener('submit', async e => {
@@ -877,13 +923,15 @@ $('#bForm').addEventListener('submit', async e => {
   if (dt === 'ce' && !/^[A-Z0-9]{8,12}$/i.test(doc)) return err('Revisa el número del carné de extranjería.');
   const usd = $('#bCur').value === 'USD';
   if (dt === 'ninguno' && total >= (usd ? 180 : 700)) return err(usd ? 'Para ventas en dólares de este monto, SUNAT pide el DNI del cliente (desde el equivalente a S/ 700).' : 'Para ventas de S/ 700 o más, SUNAT pide el DNI del cliente.');
+  if ($('#bDelOn').checked && !$('#bDel').value.trim()) return err('Escribe la dirección de entrega o desmarca la casilla.');
   if (!billing.ruc || !billing.razon_social) return err('Primero completa los datos de tu empresa en Facturación (RUC y razón social).');
   $('#bGo').disabled = true; err('Guardando…');
   try {
     const [inv] = await sb('/rest/v1/invoices', { method:'POST', auth:true, prefer:'return=representation', body:{
       order_id: billOrder?.id ?? null, doc_type: fac ? 'factura' : 'boleta', customer_doc_type: fac ? 'ruc' : dt,
       customer_doc: dt === 'ninguno' ? null : doc, customer_name: name || null, customer_address: fac ? $('#bAddr').value.trim() : null,
-      items: ls, igv_type: billing.igv_type || 'gravado', subtotal, igv, total, currency: usd ? 'USD' : 'PEN' } });
+      items: ls, igv_type: billing.igv_type || 'gravado', subtotal, igv, total, currency: usd ? 'USD' : 'PEN',
+      delivery_address: $('#bDelOn').checked ? ($('#bDel').value.trim() || null) : null } });
     aInvoices.unshift(inv); bModal.hidden = true; err('');
     await sendInvoice(inv);
   } catch (ex) { err('No se pudo guardar. ' + friendly(ex)); }
