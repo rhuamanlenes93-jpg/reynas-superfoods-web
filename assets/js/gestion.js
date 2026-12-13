@@ -550,13 +550,11 @@ async function renderQuo(){
       if (e.target.closest('[data-gdup]')) open(r, true);
       if (e.target.closest('[data-gprint]')) printQuote(r);
       if (e.target.closest('[data-gbill]')){
-        // los precios de la cotización van sin IGV: en la boleta se ponen con IGV y con el descuento repartido
-        const sub = r.subtotal ?? lineTotal(r.items), f = sub > 0 ? Math.max(0, 1 - (Number(r.discount) || 0) / sub) : 1, k = (r.with_igv === false ? 1 : 1.18) * f;
-        openBill({ code: r.code, customer_name: r.customer_name || '', items: r.items.map(i => ({ name: i.name, qty: i.qty, price: Math.round(i.price * k * 100) / 100, pid: i.pid, unit: i.unit })) });
-        if (r.customer_doc_type === 'ruc'){ $('#bForm').querySelector('[value="factura"]').checked = true; setDocOptions(); }
-        else { $('#bDocT').value = r.customer_doc_type || 'dni'; setDocOptions(); }
-        $('#bDoc').value = r.customer_doc || '';
-        if ($('#bCur')) { $('#bCur').value = r.currency || 'PEN'; $('#bCur').dispatchEvent(new Event('change', { bubbles:true })); }
+        // en la cotización los precios van sin IGV: pasan como "valor unitario" (igual que SUNAT), con el descuento repartido
+        const sub = r.subtotal ?? lineTotal(r.items), f = sub > 0 ? Math.max(0, 1 - (Number(r.discount) || 0) / sub) : 1;
+        openBill({ code: r.code, customer_name: r.customer_name || '', cdt: r.customer_doc_type && r.customer_doc_type !== 'ninguno' ? r.customer_doc_type : (r.customer_doc_type || 'dni'), cdoc: r.customer_doc || '',
+          doc: r.customer_doc_type === 'ruc' ? 'factura' : 'boleta', currency: r.currency || 'PEN', pago: r.payment_type,
+          items: r.items.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, pid: i.pid, value: r.with_igv === false ? Math.round(i.price * f / 1.18 * 100) / 100 : Math.round(i.price * f * 100) / 100, igv: 'gravado' })) });
         if (r.status === 'pendiente'){ await UPD('quotes', r.id, { status:'aceptada' }); r.status = 'aceptada'; draw(); }
         aMsg(`La cotización ${r.code} se copió a la ${r.customer_doc_type === 'ruc' ? 'factura' : 'boleta'}. Revisa y toca “Emitir”.`);
       }

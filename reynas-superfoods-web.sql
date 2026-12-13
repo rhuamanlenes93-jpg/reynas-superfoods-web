@@ -734,3 +734,8 @@ revoke all on public.quote_settings from anon;
 --     employees(+address, email, documents) · tablas expenses, branches, staff (RLS solo admin)
 --     private.is_staff(), private.staff_employee() · políticas *_staff para caja (solo la suya), cotizaciones, clientes (ver/crear),
 --     su propio empleado y quote_settings (solo leer) · bucket "empleados" privado (solo admin, 10 MB, PDF/JPG/PNG/WebP).
+
+-- 21. Factura como en SUNAT (aplicado 12/12/2026)
+alter table public.invoices drop constraint if exists invoices_igv_type_check;
+alter table public.invoices add constraint invoices_igv_type_check check (igv_type in ('gravado','exonerado','inafecto','mixto'));
+alter table public.invoices add column if not exists extra jsonb not null default '{}'::jsonb; -- pago (contado/crédito, cuotas), detracción, observaciones, doc. relacionado

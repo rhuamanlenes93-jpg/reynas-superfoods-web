@@ -945,6 +945,8 @@ async function sendInvoice(inv){
       Object.assign(inv, r.invoice || {});
       const o = aOrders.find(x => x.id === inv.order_id); if (o) Object.assign(o, { status:'facturado', invoice_series: inv.series, invoice_number: inv.number, invoice_pdf_url: inv.pdf_url });
       aMsg(`Listo: ${inv.doc_type === 'factura' ? 'factura' : 'boleta'} ${inv.series}-${inv.number} emitida.`);
+    } else if (r.code === 'en_espera'){
+      aMsg(r.message, 'warn');
     } else if (r.code === 'sin_api'){
       aMsg('Quedó guardada como pendiente. Se emitirá cuando se active la API de facturación (botón “Emitir ahora” en Facturación).', 'warn');
     } else {

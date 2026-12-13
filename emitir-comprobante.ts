@@ -80,6 +80,13 @@ Deno.serve(async (req) => {
     return json({ ok: false, code: 'sin_api', message: 'La facturación se activará cuando el agente Factus esté conectado.' });
   }
 
+  // 2b) Detracción y crédito: se guardan completos, pero no se envían hasta confirmar el formato con Factus
+  if (inv.extra?.detraccion?.on || inv.extra?.pago?.tipo === 'credito') {
+    const msg = 'Guardado con todos sus datos. La detracción y el crédito se emitirán cuando Factus confirme su formato.';
+    await db.from('invoices').update({ message: msg }).eq('id', inv.id);
+    return json({ ok: false, code: 'en_espera', message: msg });
+  }
+
   // 3) Serie y número: se asignan una sola vez (si se reintenta, se usa el mismo número)
   const series = inv.series || (inv.doc_type === 'factura' ? billing.serie_factura || 'F002' : billing.serie_boleta || 'B002');
   let number = inv.number;
@@ -163,31 +170,42 @@ Deno.serve(async (req) => {
 // ---------------------------------------------------------------------------
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
+// Afectación del IGV por ítem (catálogo 07 de SUNAT)
+// deno-lint-ignore no-explicit-any
+const AFE: Record<string, any> = {
+  gravado: { id: 'VAT', 'sunat-id': '1000', nombre: 'IGV', porcentaje: 18.0, 'afectacion-igv': '10' },
+  exonerado: { id: 'VAT', 'sunat-id': '9997', nombre: 'EXO', porcentaje: 0.0, 'afectacion-igv': '20' },
+  inafecto: { id: 'FRE', 'sunat-id': '9998', nombre: 'INA', porcentaje: 0.0, 'afectacion-igv': '30' },
+};
+const UNITS = new Set(['NIU', 'KGM', 'SA', 'BX', 'TNE', 'BG', 'PK', 'GRM', 'LTR', 'ZZ']);
+
 // deno-lint-ignore no-explicit-any
 export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
   const exo = inv.igv_type === 'exonerado';
   const lima = new Date(now.getTime() - 5 * 3600 * 1000).toISOString(); // Perú UTC-5, sin horario de verano
-  const tax = exo
-    ? { id: 'VAT', 'sunat-id': '9997', nombre: 'EXO', porcentaje: 0.0, 'afectacion-igv': '20' }
-    : { id: 'VAT', 'sunat-id': '1000', nombre: 'IGV', porcentaje: 18.0, 'afectacion-igv': '10' };
 
   let base = 0, igv = 0;
+  const groups: Record<string, { base: number; tax: number }> = {};
   // deno-lint-ignore no-explicit-any
   const items = (inv.items || []).map((it: any, i: number) => {
     const qty = Number(it.qty) || 1;
-    const price = Number(it.price) || 0; // precio final con IGV (lo que paga el cliente)
-    const unit = exo ? price : price / 1.18;
-    const lineBase = r2(unit * qty);
-    const lineTax = exo ? 0 : r2(price * qty - lineBase);
+    const kind = AFE[it.igv] ? it.igv : (exo ? 'exonerado' : 'gravado');
+    const tax = AFE[kind], grav = kind === 'gravado';
+    // "value" = valor unitario sin IGV (formulario tipo SUNAT); si no existe, se deriva del precio final con IGV
+    const unit = it.value != null ? Number(it.value) : (grav ? (Number(it.price) || 0) / 1.18 : Number(it.price) || 0);
+    const lineBase = r2(unit * qty - (Number(it.disc) || 0));
+    const lineTax = grav ? (it.value != null ? r2(lineBase * 0.18) : r2((Number(it.price) || 0) * qty - lineBase)) : 0;
+    const price = grav ? r2(unit * 1.18) : r2(unit);
     base += lineBase; igv += lineTax;
+    groups[kind] = groups[kind] || { base: 0, tax: 0 }; groups[kind].base += lineBase; groups[kind].tax += lineTax;
     return {
       id: i + 1,
       cantidad: qty,
-      'unidad-medida': 'NIU',
+      'unidad-medida': UNITS.has(it.unit) ? it.unit : (it.kind === 'servicio' ? 'ZZ' : 'NIU'),
       'codigo-producto': String(it.id || it.code || `P${i + 1}`).slice(0, 30),
       descripcion: String(it.name || 'Producto').toUpperCase().slice(0, 250),
       'precio-unitario': r2(unit),
-      'precio-venta': r2(price),
+      'precio-venta': price,
       'tipo-precio': '01',
       'total-item': lineBase,
       'total-impuestos': lineTax,
@@ -226,7 +244,7 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
     },
     cliente,
     items,
-    impuestos: [{ id: tax.id, 'sunat-id': tax['sunat-id'], nombre: tax.nombre, 'base-imponible': base, 'total-impuesto': igv }],
+    impuestos: Object.entries(groups).map(([k, g]) => ({ id: AFE[k].id, 'sunat-id': AFE[k]['sunat-id'], nombre: AFE[k].nombre, 'base-imponible': r2(g.base), 'total-impuesto': r2(g.tax) })),
     totales: {
       'total-impuestos': igv, 'total-descuentos': 0.0, 'total-cargos': 0.0,
       'importe-total': total, 'total-items': base, 'total-con-impuestos': total, 'total-anticipo': 0.0,

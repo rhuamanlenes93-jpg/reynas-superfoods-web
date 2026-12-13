@@ -1,0 +1,298 @@
+/* Reyna's Superfoods · facturar.js
+   Emisión de boletas y facturas con el MISMO procedimiento de SUNAT (Emitir Factura del portal SOL):
+     1. Datos del comprobante (contado/crédito, detracción, cliente, lugar de entrega, moneda)
+     2. Ítems ("Nuevo ítem": bien o servicio, cantidad, unidad, código, descripción, valor unitario, IGV gravado/exonerado/inafecto)
+     3. Información adicional (observaciones, documentos relacionados, datos de la detracción)
+     4. Vista previa → Emitir
+   Se carga después de admin.js y gestion.js; reemplaza openBill() para que Pedidos, Cotizaciones y "Nueva boleta" usen este flujo. */
+(() => {
+const UNIDADES = [['NIU','Unidad'],['KGM','Kilogramo'],['SA','Saco'],['BX','Caja'],['TNE','Tonelada'],['BG','Bolsa'],['PK','Paquete'],['GRM','Gramo'],['LTR','Litro'],['ZZ','Servicio']];
+const uName = c => (UNIDADES.find(u => u[0] === c) || [, 'Unidad'])[1];
+const AFECT = { gravado:'Gravado', exonerado:'Exonerado', inafecto:'Inafecto' };
+// Catálogo 54 de SUNAT (bienes y servicios sujetos a detracción) con su porcentaje habitual
+const DET_COD = [['001','Azúcar y melaza de caña',10],['003','Alcohol etílico',10],['004','Recursos hidrobiológicos',4],['005','Maíz amarillo duro',4],['008','Madera',4],['009','Arena y piedra',10],['010','Residuos, subproductos, desechos',15],['012','Intermediación laboral y tercerización',12],['014','Carnes y despojos comestibles',4],['016','Aceite de pescado',10],['017','Harina, polvo y pellets de pescado',4],['019','Arrendamiento de bienes muebles',10],['020','Mantenimiento y reparación de bienes muebles',12],['021','Movimiento de carga',10],['022','Otros servicios empresariales',12],['024','Comisión mercantil',10],['025','Fabricación de bienes por encargo',10],['026','Servicio de transporte de personas',10],['027','Servicio de transporte de carga',4],['030','Contratos de construcción',4],['035','Bienes exonerados del IGV',1.5],['037','Demás servicios gravados con el IGV',12],['039','Minerales no metálicos',10],['040','Bien inmueble gravado con IGV',4]];
+const MEDIOS = [['001','Depósito en cuenta'],['003','Transferencia de fondos'],['004','Orden de pago'],['999','Otros']];
+const r2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const n2 = v => { const x = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(x) ? x : 0; };
+const today = () => new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
+const fD = d => d ? d.split('-').reverse().join('/') : '';
+const STEPS = ['Comprobante', 'Ítems', 'Información adicional', 'Vista previa'];
+
+let F = null, step = 0, editIdx = -1, DET_ACC = '';
+// cuenta de detracción guardada en "Datos del PDF" (tabla privada)
+const loadDetAcc = async () => { try { const r = await sb('/rest/v1/quote_settings?select=value&id=eq.1', { auth:true }); const a = (r[0]?.value?.accounts || []).find(x => /naci/i.test(x.bank)); DET_ACC = a ? String(a.number || '').replace(/\D/g, '') : (r[0]?.value?.det_account || ''); } catch {} };
+
+admin.insertAdjacentHTML('beforeend', `<div class="drawer-a" id="fWiz" hidden><div class="scrim-a" data-fclose></div>
+  <form class="panel-a wide f-panel" id="fForm" novalidate>
+    <div class="panel-h"><h2 id="fTitle">Emitir comprobante</h2><button class="x-a" type="button" data-fclose aria-label="Cerrar">${ico('x')}</button></div>
+    <ol class="f-steps" id="fSteps"></ol>
+    <div class="panel-b" id="fBody"></div>
+    <div class="panel-f"><span class="a-err" id="fErr" role="alert"></span><button class="btn ghost" type="button" id="fBack">Retroceder</button><button class="btn pri" type="submit" id="fNext">Continuar</button></div>
+  </form></div>`);
+const W = $('#fWiz'), body = $('#fBody'), err = m => { $('#fErr').textContent = m || ''; return false; };
+const close = () => { W.hidden = true; };
+W.querySelectorAll('[data-fclose]').forEach(b => b.addEventListener('click', close));
+W.addEventListener('keydown', e => { if (e.key === 'Escape'){ e.stopPropagation(); close(); } });
+
+/* ---------- cálculo como SUNAT: valor unitario sin IGV × cantidad = valor de venta; IGV 18 % solo en gravados ---------- */
+function calc(){
+  const its = F.items.map(i => {
+    const vv = r2(i.qty * i.value - (i.disc || 0)), igv = i.igv === 'gravado' ? r2(vv * 0.18) : 0;
+    return { ...i, vv, igvAmt: igv, total: r2(vv + igv) };
+  });
+  const sum = k => r2(its.filter(i => i.igv === k).reduce((t, i) => t + i.vv, 0));
+  const igv = r2(its.reduce((t, i) => t + i.igvAmt, 0)), grav = sum('gravado'), exo = sum('exonerado'), ina = sum('inafecto');
+  const total = r2(grav + exo + ina + igv);
+  const det = F.det.on ? r2(total * (F.currency === 'USD' ? (F.tc || 0) : 1) * (n2(F.det.pct) / 100)) : 0;
+  return { its, grav, exo, ina, igv, total, det };
+}
+const sym = () => F.currency === 'USD' ? 'US$' : 'S/';
+const m = v => `${sym()} ${r2(v).toFixed(2)}`;
+
+/* ---------- abrir ---------- */
+function openWizard(o){
+  const pend = o && o.id && typeof aInvoices !== 'undefined' && aInvoices.find(i => i.order_id === o.id && ['pendiente','rechazado','error'].includes(i.status));
+  if (pend){ aGo('bill'); aMsg('Este pedido ya tiene un comprobante preparado. Tócalo en la lista para emitirlo.'); return; }
+  const doc = o?.doc === 'factura' || o?.cdt === 'ruc' ? 'factura' : 'boleta';
+  F = { order: o && o.id ? o : null, from: o ? (o.code || (o.id && typeof oCode === 'function' ? oCode(o) : '')) : '',
+    doc, pago: o?.pago === 'credito' ? 'credito' : 'contado', cuotas: [], det: { on:false, cod:'035', pct:'1.5', medio:'001', cta: DET_ACC }, entrega: { on:false, dir:'' },
+    cdt: o?.cdt || (doc === 'factura' ? 'ruc' : 'dni'), cdoc: o?.cdoc || '', cname: o?.customer_name || '', caddr: o?.caddr || '', currency: o?.currency || 'PEN', tc: '', obs: '', rel: o?.code || '',
+    items: (o?.items || []).filter(i => i.name).map(i => {
+      const p = n2(i.price), igv = (billing.igv_type || 'gravado') === 'exonerado' ? 'exonerado' : 'gravado';
+      const srv = /delivery|env[ií]o|flete|servicio/i.test(i.name);
+      return { kind: srv ? 'servicio' : 'bien', qty: n2(i.qty) || 1, unit: i.unit || (srv ? 'ZZ' : 'NIU'), code: '', name: String(i.name + (i.size ? ` (${i.size})` : '')).toUpperCase(),
+        value: i.value != null ? r2(i.value) : r2(igv === 'gravado' ? p / 1.18 : p), igv: i.igv || igv, pid: i.pid || '' };
+    }) };
+  step = 0; editIdx = -1; err('');
+  loadDetAcc().then(() => { if (!F.det.cta) F.det.cta = DET_ACC; });
+  W.hidden = false; render();
+}
+// Pedidos, Cotizaciones y el botón "Nueva boleta" llaman a openBill(): ahora usan este flujo
+openBill = function(o){ openWizard(o || null); };
+
+/* ---------- pintar ---------- */
+function render(){
+  const fac = F.doc === 'factura';
+  $('#fTitle').textContent = (fac ? 'Emitir factura' : 'Emitir boleta') + (F.from ? ` · desde ${F.from}` : '');
+  $('#fSteps').innerHTML = STEPS.map((s, i) => `<li class="${i === step ? 'on' : i < step ? 'ok' : ''}"><b>${i < step ? '✓' : i + 1}</b><span>${s}</span></li>`).join('');
+  $('#fBack').hidden = step === 0; $('#fNext').textContent = step === 3 ? (fac ? 'Emitir factura' : 'Emitir boleta') : 'Continuar';
+  err('');
+  body.innerHTML = [s1, s2, s3, s4][step](); body.scrollTop = 0;
+  wire();
+}
+const yn = (name, val, a = 'Sí', b = 'No') => `<div class="f-yn"><label><input type="radio" name="${name}" value="1"${val ? ' checked' : ''}><span>${a}</span></label><label><input type="radio" name="${name}" value="0"${val ? '' : ' checked'}><span>${b}</span></label></div>`;
+const q = (label, ctl, hint = '') => `<div class="f-q"><div><b>${label}</b>${hint ? `<small>${hint}</small>` : ''}</div>${ctl}</div>`;
+
+function s1(){
+  const fac = F.doc === 'factura';
+  return `<div class="seg" role="radiogroup" aria-label="Tipo de comprobante">
+      <label><input type="radio" name="fdoc" value="boleta"${fac ? '' : ' checked'}><span>Boleta<small>Para personas</small></span></label>
+      <label><input type="radio" name="fdoc" value="factura"${fac ? ' checked' : ''}><span>Factura<small>Para empresas con RUC</small></span></label></div>
+    <h3 class="sub">Indique los datos del comprobante</h3>
+    <div class="f-qs">
+      ${q('Tipo de transacción', yn('fpago', F.pago === 'contado', 'Al contado', 'Al crédito'), 'Al crédito te pedirá las cuotas y sus fechas.')}
+      ${fac ? q('¿Existen operaciones sujetas a detracción?', yn('fdet', F.det.on), 'Por ejemplo, venta de materia prima exonerada (código 035).') : ''}
+      ${q('Indique el tipo de moneda', `<select class="a-in" name="fcur"><option value="PEN"${F.currency === 'PEN' ? ' selected' : ''}>Soles</option><option value="USD"${F.currency === 'USD' ? ' selected' : ''}>Dólares americanos</option></select>`)}
+      ${q('¿Indicar el lugar donde se entrega el bien o se presta el servicio?', yn('fent', F.entrega.on), 'Algunos clientes lo piden en su factura.')}
+    </div>
+    ${F.pago === 'credito' ? `<div class="f-card"><h4>Cuotas del crédito</h4><p class="hint">La suma de las cuotas debe ser igual al monto pendiente de pago${F.det.on ? ' (total menos la detracción)' : ''}. Se revisa en el último paso.</p>
+      <div class="f-cuotas">${(F.cuotas.length ? F.cuotas : [{ monto:'', fecha:'' }]).map((c, i) => `<div><span>Cuota ${i + 1}</span><input class="a-in" data-cm="${i}" inputmode="decimal" placeholder="Monto" value="${c.monto}"><input class="a-in" type="date" data-cf="${i}" value="${c.fecha}"><button class="btn icon" type="button" data-cdel="${i}" aria-label="Quitar cuota">${ico('x')}</button></div>`).join('')}</div>
+      <button class="btn ghost sm" type="button" data-cadd>${ico('plus')}Agregar cuota</button></div>` : ''}
+    ${F.currency === 'USD' && F.det.on ? `<label class="af">Tipo de cambio del día (para la detracción en soles)<input class="a-in" name="ftc" inputmode="decimal" value="${F.tc}" placeholder="Ej.: 3.75"></label>` : ''}
+    <h3 class="sub">Datos del cliente</h3><div class="grid2">
+      <label class="af">Documento<select class="a-in" name="fcdt">${(fac ? [['ruc','RUC']] : [['dni','DNI'],['ce','Carné de extranjería'],['ruc','RUC'],['ninguno','Sin documento']]).map(([k, t]) => `<option value="${k}"${F.cdt === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="af">Número<input class="a-in" name="fcdoc" inputmode="numeric" maxlength="11" value="${esc(F.cdoc)}"${F.cdt === 'ninguno' ? ' disabled' : ''}></label>
+      <label class="af span2">${fac ? 'Razón social' : 'Nombre completo'}<input class="a-in" name="fcname" maxlength="200" value="${esc(F.cname)}"></label>
+      ${fac ? `<label class="af span2">Dirección fiscal del cliente<input class="a-in" name="fcaddr" maxlength="300" value="${esc(F.caddr)}"></label>` : ''}
+      ${F.entrega.on ? `<label class="af span2">Dirección donde se entrega el bien o se presta el servicio<input class="a-in" name="fdir" maxlength="300" value="${esc(F.entrega.dir)}"></label>` : ''}
+    </div>`;
+}
+
+function s2(){
+  const c = calc(), e = editIdx >= 0 ? F.items[editIdx] : null;
+  const editor = editIdx !== -1 ? `<div class="f-card f-item"><h4>${editIdx === -2 ? 'Nuevo ítem' : 'Editar ítem'}</h4>
+      <div class="f-yn f-bs"><label><input type="radio" name="ikind" value="bien"${(e?.kind || 'bien') === 'bien' ? ' checked' : ''}><span>Bien</span></label><label><input type="radio" name="ikind" value="servicio"${e?.kind === 'servicio' ? ' checked' : ''}><span>Servicio</span></label></div>
+      <datalist id="fProdList">${(typeof aProducts !== 'undefined' ? aProducts : []).filter(p => !p.example).map(p => `<option value="${esc(p.name)}">${p.price !== '' ? 'S/ ' + Number(p.price).toFixed(2) + ' con IGV' : ''}</option>`).join('')}</datalist>
+      <div class="grid2">
+        <label class="af">Cantidad<input class="a-in" name="iqty" inputmode="decimal" value="${e?.qty ?? 1}"></label>
+        <label class="af">Unidad de medida<select class="a-in" name="iunit">${UNIDADES.map(([k, t]) => `<option value="${k}"${(e?.unit || (e?.kind === 'servicio' ? 'ZZ' : 'KGM')) === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label class="af">Código (opcional)<input class="a-in" name="icode" maxlength="30" value="${esc(e?.code || '')}"></label><span></span>
+        <label class="af span2">Descripción<textarea class="a-in" name="iname" rows="2" maxlength="250" placeholder="Ej.: HARINA DE LÚCUMA (SACO X 25 KG)">${esc(e?.name || '')}</textarea><small>Escríbelo libre o elige de tu inventario: <input class="a-in f-pick" list="fProdList" placeholder="Buscar en mi inventario…" aria-label="Buscar en mi inventario"></small></label>
+        <label class="af">Valor unitario (sin IGV)<input class="a-in" name="ival" inputmode="decimal" value="${e ? r2(e.value).toFixed(2) : ''}" placeholder="0.00"><small data-ipre></small></label>
+        <label class="af">Descuento (opcional)<input class="a-in" name="idisc" inputmode="decimal" value="${e?.disc ? r2(e.disc).toFixed(2) : ''}" placeholder="0.00"></label>
+      </div>
+      <div class="f-q"><div><b>IGV</b><small>Gravado = con IGV 18 %. Exonerado e inafecto = sin IGV.</small></div><div class="f-yn f-three">${Object.entries(AFECT).map(([k, t]) => `<label><input type="radio" name="iigv" value="${k}"${(e?.igv || ((billing.igv_type || 'gravado') === 'exonerado' ? 'exonerado' : 'gravado')) === k ? ' checked' : ''}><span>${t}</span></label>`).join('')}</div></div>
+      <p class="f-itot" data-itot></p>
+      <div class="row-end"><button class="btn ghost" type="button" data-icancel>Cancelar</button><button class="btn pri" type="button" data-iok>Aceptar</button></div></div>` : '';
+  return `${editor}${editIdx === -1 ? `<div class="row-end f-addrow"><button class="btn sec" type="button" data-iadd>${ico('plus')}Adicionar ítem</button></div>` : ''}
+    ${F.items.length ? `<div class="f-items"><div class="f-ir f-ih"><span>Cant.</span><span>Unidad</span><span>Descripción</span><span>Valor unit.</span><span>IGV</span><span>Importe</span><span></span></div>
+      ${c.its.map((i, k) => `<div class="f-ir"><span>${i.qty}</span><span>${uName(i.unit)}</span><span><b>${esc(i.name)}</b><small>${i.kind === 'servicio' ? 'Servicio' : 'Bien'}${i.code ? ' · ' + esc(i.code) : ''}</small></span><span>${r2(i.value).toFixed(2)}</span><span>${AFECT[i.igv]}</span><span>${m(i.total)}</span>
+        <span><button class="btn ghost sm" type="button" data-iedit="${k}">Editar</button><button class="btn icon dan" type="button" data-idel="${k}" aria-label="Quitar">${ico('trash')}</button></span></div>`).join('')}</div>`
+      : (editIdx === -1 ? '<p class="aempty">Todavía no hay ítems. Toca <b>“Adicionar ítem”</b>.</p>' : '')}
+    ${F.items.length ? totalsHTML(c) : ''}`;
+}
+const totalsHTML = c => `<div class="f-tot"><div><span>Op. gravadas</span><b>${m(c.grav)}</b></div>${c.exo ? `<div><span>Op. exoneradas</span><b>${m(c.exo)}</b></div>` : ''}${c.ina ? `<div><span>Op. inafectas</span><b>${m(c.ina)}</b></div>` : ''}<div><span>IGV (18 %)</span><b>${m(c.igv)}</b></div><div class="big"><span>Importe total</span><b>${m(c.total)}</b></div></div>`;
+
+function s3(){
+  const c = calc(), fac = F.doc === 'factura';
+  return `<p class="hint">En esta pantalla puedes consignar observaciones, documentos relacionados${fac ? ' y la información de la detracción' : ''}, igual que en SUNAT.</p>
+    <label class="af">Observaciones de la ${fac ? 'factura' : 'boleta'}<textarea class="a-in" name="fobs" rows="2" maxlength="500">${esc(F.obs)}</textarea></label>
+    <label class="af">Documentos relacionados (opcional)<input class="a-in" name="frel" maxlength="60" value="${esc(F.rel)}" placeholder="Ej.: Guía de remisión T001-45 · Orden de compra 120"></label>
+    ${F.det.on ? `<div class="f-card f-det"><h4>Información de la detracción</h4><p class="hint">La detracción siempre se registra en soles, aunque el comprobante esté en dólares.</p>
+      <div class="grid2"><label class="af span2">Tipo de operación<input class="a-in" value="Operación sujeta al Sistema de Pago de Obligaciones Tributarias" disabled></label>
+      <label class="af span2">Código de bien o servicio sujeto a detracción<select class="a-in" name="dcod">${DET_COD.map(([k, t, p]) => `<option value="${k}"${F.det.cod === k ? ' selected' : ''} data-p="${p}">${k} – ${t}</option>`).join('')}</select></label>
+      <label class="af">N.° de cuenta en el Banco de la Nación<input class="a-in" name="dcta" inputmode="numeric" maxlength="20" value="${esc(F.det.cta)}"><small>Se llena sola con la cuenta de “Datos del PDF”.</small></label>
+      <label class="af">Medio de pago<select class="a-in" name="dmed">${MEDIOS.map(([k, t]) => `<option value="${k}"${F.det.medio === k ? ' selected' : ''}>${k} – ${t}</option>`).join('')}</select></label>
+      <label class="af">Porcentaje de detracción (%)<input class="a-in" name="dpct" inputmode="decimal" value="${esc(F.det.pct)}"></label>
+      <label class="af">Monto de la detracción (S/)<input class="a-in" value="${c.det.toFixed(2)}" disabled data-dmonto></label></div>
+      ${c.total * (F.currency === 'USD' ? n2(F.tc) : 1) <= 700 ? '<p class="f-warn">Ojo: en general la detracción aplica a operaciones mayores a S/ 700.</p>' : ''}</div>` : ''}`;
+}
+
+function s4(){
+  const c = calc(), fac = F.doc === 'factura', e = typeof empresa === 'object' && empresa ? empresa : {};
+  const pend = r2(c.total - (F.det.on ? (F.currency === 'USD' ? r2(c.det / (n2(F.tc) || 1)) : c.det) : 0));
+  return `<p class="hint">Revisa que todo esté correcto. Si algo falta, toca <b>Retroceder</b>.</p>
+    <div class="f-prev"><div class="f-ph"><div><b>${esc(billing.razon_social || e.razon_social || '')}</b><small>${esc(billing.direccion || e.direccion || '')}</small></div>
+      <div class="f-pbox">${fac ? 'FACTURA' : 'BOLETA DE VENTA'} ELECTRÓNICA<br><small>RUC ${esc(billing.ruc || '')}</small></div></div>
+    <div class="f-pkv"><span>Fecha de emisión</span><b>${fD(today())}</b><span>${fac ? 'Señor(es)' : 'Cliente'}</span><b>${esc(F.cname || 'CLIENTES VARIOS')}</b>
+      <span>${F.cdt === 'ninguno' ? 'Documento' : F.cdt.toUpperCase()}</span><b>${esc(F.cdoc || '-')}</b>${fac && F.caddr ? `<span>Dirección del cliente</span><b>${esc(F.caddr)}</b>` : ''}
+      ${F.entrega.on ? `<span>Lugar de entrega</span><b>${esc(F.entrega.dir)}</b>` : ''}<span>Tipo de moneda</span><b>${F.currency === 'USD' ? 'DÓLARES AMERICANOS' : 'SOLES'}</b>
+      <span>Forma de pago</span><b>${F.pago === 'credito' ? 'Crédito' : 'Contado'}</b>${F.obs ? `<span>Observación</span><b>${esc(F.obs)}</b>` : ''}${F.rel ? `<span>Doc. relacionado</span><b>${esc(F.rel)}</b>` : ''}</div>
+    <table class="f-ptbl"><tr><th>Cantidad</th><th>Unidad</th><th>Descripción</th><th>Valor unit.</th><th>Importe</th></tr>${c.its.map(i => `<tr><td>${i.qty}</td><td>${uName(i.unit).toUpperCase()}</td><td>${esc(i.name)}${i.igv !== 'gravado' ? ` <i>(${AFECT[i.igv].toLowerCase()})</i>` : ''}</td><td>${r2(i.value).toFixed(2)}</td><td>${r2(i.vv).toFixed(2)}</td></tr>`).join('')}</table>
+    ${totalsHTML(c)}
+    ${F.pago === 'credito' ? `<div class="f-pdet"><b>Crédito · monto pendiente de pago ${m(pend)}</b>${F.cuotas.map((q, i) => `<span>Cuota ${i + 1}: ${m(n2(q.monto))} · vence ${fD(q.fecha)}</span>`).join('')}</div>` : ''}
+    ${F.det.on ? `<div class="f-pdet"><b>Información de la detracción</b><span>Leyenda: Operación sujeta al Sistema de Pago de Obligaciones Tributarias con el Gobierno Central</span><span>Bien o servicio: ${F.det.cod} ${esc((DET_COD.find(x => x[0] === F.det.cod) || [, ''])[1])} · Medio de pago: ${F.det.medio} ${esc((MEDIOS.find(x => x[0] === F.det.medio) || [, ''])[1])}</span><span>Cta. Banco de la Nación: ${esc(F.det.cta)} · Porcentaje: ${n2(F.det.pct).toFixed(2)} % · Monto: S/ ${c.det.toFixed(2)}</span></div>` : ''}
+    </div>
+    ${F.det.on || F.pago === 'credito' ? '<p class="f-warn">La detracción y el crédito quedan guardados con todos sus datos. Se enviarán a SUNAT en cuanto el facturador confirme el formato; mientras tanto el comprobante queda como <b>pendiente</b> en la lista.</p>' : ''}`;
+}
+
+/* ---------- leer lo escrito en cada paso ---------- */
+function read(){
+  const v = n => body.querySelector(`[name="${n}"]`);
+  if (step === 0){
+    const doc = body.querySelector('[name=fdoc]:checked')?.value || F.doc;
+    if (doc !== F.doc){ F.doc = doc; F.cdt = doc === 'factura' ? 'ruc' : 'dni'; if (doc === 'boleta') F.det.on = false; }
+    F.pago = body.querySelector('[name=fpago]:checked')?.value === '0' ? 'credito' : 'contado';
+    if (F.doc === 'factura') F.det.on = body.querySelector('[name=fdet]:checked')?.value === '1';
+    F.entrega.on = body.querySelector('[name=fent]:checked')?.value === '1';
+    F.currency = v('fcur')?.value || F.currency; if (v('ftc')) F.tc = v('ftc').value.trim();
+    if (v('fcdt')) F.cdt = v('fcdt').value; if (v('fcdoc')) F.cdoc = v('fcdoc').value.trim(); if (v('fcname')) F.cname = v('fcname').value.trim();
+    if (v('fcaddr')) F.caddr = v('fcaddr').value.trim(); if (v('fdir')) F.entrega.dir = v('fdir').value.trim();
+    F.cuotas = [...body.querySelectorAll('[data-cm]')].map((x, i) => ({ monto: x.value.trim(), fecha: body.querySelector(`[data-cf="${i}"]`).value }));
+  }
+  if (step === 2){
+    F.obs = v('fobs')?.value.trim() || ''; F.rel = v('frel')?.value.trim() || '';
+    if (v('dcod')){ F.det.cod = v('dcod').value; F.det.cta = v('dcta').value.trim(); F.det.medio = v('dmed').value; F.det.pct = v('dpct').value.trim(); }
+  }
+}
+function validate(){
+  const fac = F.doc === 'factura';
+  if (step === 0){
+    if (fac && !/^(10|20)\d{9}$/.test(F.cdoc)) return err('El RUC tiene 11 números y empieza con 10 o 20.');
+    if (fac && (!F.cname || !F.caddr)) return err('Para una factura escribe la razón social y la dirección fiscal del cliente.');
+    if (F.cdt === 'dni' && !/^\d{8}$/.test(F.cdoc)) return err('El DNI tiene 8 números.');
+    if (F.cdt === 'ce' && !/^[A-Z0-9]{8,12}$/i.test(F.cdoc)) return err('Revisa el número del carné de extranjería.');
+    if (F.cdt === 'ruc' && !fac && !/^(10|20)\d{9}$/.test(F.cdoc)) return err('El RUC tiene 11 números y empieza con 10 o 20.');
+    if (F.entrega.on && !F.entrega.dir) return err('Escribe la dirección de entrega o marca “No”.');
+    if (F.currency === 'USD' && F.det.on && !(n2(F.tc) > 0)) return err('Escribe el tipo de cambio para calcular la detracción en soles.');
+    if (F.pago === 'credito' && (!F.cuotas.length || F.cuotas.some(c => !(n2(c.monto) > 0) || !c.fecha))) return err('Escribe el monto y la fecha de cada cuota.');
+    if (F.pago === 'credito' && F.cuotas.some(c => c.fecha <= today())) return err('Las fechas de las cuotas deben ser posteriores a hoy.');
+  }
+  if (step === 1){
+    if (editIdx !== -1) return err('Toca “Aceptar” o “Cancelar” en el ítem que estás editando.');
+    if (!F.items.length) return err('Agrega al menos un ítem.');
+    const c = calc();
+    if (!(c.total > 0)) return err('El importe total debe ser mayor a 0.');
+    if (F.cdt === 'ninguno' && c.total * (F.currency === 'USD' ? 3.8 : 1) >= 700) return err('Para ventas desde S/ 700, SUNAT pide el documento del cliente. Retrocede y escríbelo.');
+  }
+  if (step === 2 && F.det.on){
+    if (!/^\d{8,20}$/.test(F.det.cta)) return err('Escribe la cuenta del Banco de la Nación (solo números).');
+    if (!(n2(F.det.pct) > 0 && n2(F.det.pct) <= 15)) return err('Revisa el porcentaje de detracción.');
+  }
+  if (step === 3 && F.pago === 'credito'){
+    const c = calc(), pend = r2(c.total - (F.det.on ? (F.currency === 'USD' ? r2(c.det / (n2(F.tc) || 1)) : c.det) : 0));
+    const sum = r2(F.cuotas.reduce((t, q) => t + n2(q.monto), 0));
+    if (Math.abs(sum - pend) > 0.01) return err(`La suma de las cuotas (${m(sum)}) debe ser igual al monto pendiente (${m(pend)}). Retrocede al paso 1 para corregirlas.`);
+  }
+  if (!billing.ruc || !billing.razon_social) return err('Primero completa los datos de tu empresa en Facturación (RUC y razón social).');
+  return true;
+}
+
+/* ---------- eventos ---------- */
+function wire(){
+  body.querySelectorAll('[name=fdoc],[name=fpago],[name=fdet],[name=fent],[name=fcur],[name=fcdt]').forEach(x => x.addEventListener('change', () => { read(); render(); }));
+  body.querySelector('[data-cadd]')?.addEventListener('click', () => { read(); F.cuotas.push({ monto:'', fecha:'' }); render(); });
+  body.querySelectorAll('[data-cdel]').forEach(b => b.addEventListener('click', () => { read(); F.cuotas.splice(+b.dataset.cdel, 1); render(); }));
+  body.querySelector('[name=dcod]')?.addEventListener('change', e => { const p = e.target.selectedOptions[0].dataset.p; read(); F.det.pct = p; render(); });
+  body.querySelector('[name=dpct]')?.addEventListener('input', () => { read(); body.querySelector('[data-dmonto]').value = calc().det.toFixed(2); });
+  // ítems
+  body.querySelector('[data-iadd]')?.addEventListener('click', () => { editIdx = -2; render(); body.querySelector('[name=iname]').focus(); });
+  body.querySelectorAll('[data-iedit]').forEach(b => b.addEventListener('click', () => { editIdx = +b.dataset.iedit; render(); }));
+  body.querySelectorAll('[data-idel]').forEach(b => b.addEventListener('click', () => { F.items.splice(+b.dataset.idel, 1); render(); }));
+  const ed = body.querySelector('.f-item'); if (!ed) return;
+  const g = n => ed.querySelector(`[name="${n}"]`);
+  const upd = () => {
+    const igv = ed.querySelector('[name=iigv]:checked').value, val = n2(g('ival').value), qn = n2(g('iqty').value), vv = r2(qn * val - n2(g('idisc').value));
+    ed.querySelector('[data-ipre]').textContent = val ? (igv === 'gravado' ? `Precio con IGV: ${m(val * 1.18)}` : 'Sin IGV') : '';
+    ed.querySelector('[data-itot]').innerHTML = `Valor de venta <b>${m(vv)}</b> · IGV <b>${m(igv === 'gravado' ? vv * 0.18 : 0)}</b> · Importe total del ítem <b>${m(igv === 'gravado' ? vv * 1.18 : vv)}</b>`;
+  };
+  ed.addEventListener('input', upd); ed.addEventListener('change', upd); upd();
+  ed.querySelectorAll('[name=ikind]').forEach(x => x.addEventListener('change', () => { g('iunit').value = x.value === 'servicio' ? 'ZZ' : (g('iunit').value === 'ZZ' ? 'NIU' : g('iunit').value); }));
+  ed.querySelector('.f-pick').addEventListener('change', e => {
+    const p = (typeof aProducts !== 'undefined' ? aProducts : []).find(x => x.name.toLowerCase() === e.target.value.trim().toLowerCase()); if (!p) return;
+    g('iname').value = (p.name + (p.size ? ` (${p.size})` : '')).toUpperCase(); ed.dataset.pid = p.id;
+    const igv = ed.querySelector('[name=iigv]:checked').value;
+    if (p.price !== '') g('ival').value = r2(igv === 'gravado' ? Number(p.price) / 1.18 : Number(p.price)).toFixed(2);
+    e.target.value = ''; upd();
+  });
+  ed.querySelector('[data-icancel]').addEventListener('click', () => { editIdx = -1; render(); });
+  ed.querySelector('[data-iok]').addEventListener('click', () => {
+    const it = { kind: ed.querySelector('[name=ikind]:checked').value, qty: n2(g('iqty').value), unit: g('iunit').value, code: g('icode').value.trim(),
+      name: g('iname').value.trim(), value: n2(g('ival').value), disc: n2(g('idisc').value), igv: ed.querySelector('[name=iigv]:checked').value,
+      pid: ed.dataset.pid || (editIdx >= 0 ? F.items[editIdx].pid : '') };
+    if (!it.name) return err('Escribe la descripción del ítem.');
+    if (!(it.qty > 0)) return err('La cantidad debe ser mayor a 0.');
+    if (!(it.value > 0)) return err('Escribe el valor unitario.');
+    if (it.disc < 0 || it.disc >= it.qty * it.value) return err('El descuento debe ser menor al valor de venta del ítem.');
+    if (editIdx >= 0) F.items[editIdx] = it; else F.items.push(it);
+    editIdx = -1; render();
+  });
+}
+$('#fBack').addEventListener('click', () => { read(); if (step > 0){ step--; render(); } });
+$('#fForm').addEventListener('submit', async e => {
+  e.preventDefault(); read();
+  if (validate() === false) return;
+  if (step < 3){ step++; render(); return; }
+  await emit();
+});
+
+/* ---------- guardar y emitir ---------- */
+async function emit(){
+  const c = calc(), fac = F.doc === 'factura', btn = $('#fNext');
+  const kinds = [...new Set(c.its.map(i => i.igv))];
+  // "price" = precio final por unidad (lo que usa la función de emisión); "value" = valor unitario sin IGV (como en SUNAT)
+  const items = c.its.map(i => ({ ...(i.pid ? { pid: i.pid } : {}), name: i.name, qty: i.qty, unit: i.unit, kind: i.kind, code: i.code || undefined, igv: i.igv,
+    value: r2(i.value), disc: i.disc || 0, price: r2(i.total / i.qty) }));
+  const extra = { pago: { tipo: F.pago, cuotas: F.pago === 'credito' ? F.cuotas.map(q => ({ monto: r2(n2(q.monto)), fecha: q.fecha })) : [] },
+    detraccion: F.det.on ? { on: true, codigo: F.det.cod, cuenta: F.det.cta, medio: F.det.medio, porcentaje: n2(F.det.pct), monto: c.det, tc: F.currency === 'USD' ? n2(F.tc) : null } : { on: false },
+    observaciones: F.obs || null, doc_relacionado: F.rel || null, op: { gravadas: c.grav, exoneradas: c.exo, inafectas: c.ina } };
+  btn.disabled = true; err('Guardando…');
+  try {
+    const [inv] = await sb('/rest/v1/invoices', { method:'POST', auth:true, prefer:'return=representation', body:{
+      order_id: F.order?.id ?? null, doc_type: F.doc, customer_doc_type: F.cdt, customer_doc: F.cdt === 'ninguno' ? null : F.cdoc,
+      customer_name: F.cname || null, customer_address: fac ? F.caddr : null, items, igv_type: kinds.length > 1 ? 'mixto' : kinds[0],
+      subtotal: r2(c.grav + c.exo + c.ina), igv: c.igv, total: c.total, currency: F.currency,
+      delivery_address: F.entrega.on ? F.entrega.dir : null, extra } });
+    if (typeof aInvoices !== 'undefined') aInvoices.unshift(inv);
+    close(); err('');
+    if (F.det.on || F.pago === 'credito'){
+      aGo('bill'); if (typeof renderBilling === 'function') renderBilling();
+      aMsg('Quedó guardado como pendiente con todos sus datos. Se emitirá cuando el facturador confirme el formato de detracción y crédito.', 'warn');
+      return;
+    }
+    await sendInvoice(inv);
+    if (view === 'bill' && typeof renderBilling === 'function') renderBilling();
+  } catch (ex) { err('No se pudo guardar. ' + friendly(ex)); }
+  finally { btn.disabled = false; }
+}
+})();
