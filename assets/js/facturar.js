@@ -101,9 +101,9 @@ function s1(){
     ${F.currency === 'USD' && F.det.on ? `<label class="af">Tipo de cambio del día (para la detracción en soles)<input class="a-in" name="ftc" inputmode="decimal" value="${F.tc}" placeholder="Ej.: 3.75"></label>` : ''}
     <h3 class="sub">Datos del cliente</h3><div class="grid2">
       <label class="af">Documento<select class="a-in" name="fcdt">${(fac ? [['ruc','RUC']] : [['dni','DNI'],['ce','Carné de extranjería'],['ruc','RUC'],['ninguno','Sin documento']]).map(([k, t]) => `<option value="${k}"${F.cdt === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
-      <label class="af">Número<input class="a-in" name="fcdoc" inputmode="numeric" maxlength="11" value="${esc(F.cdoc)}"${F.cdt === 'ninguno' ? ' disabled' : ''}><small class="doc-st" data-fcst>${F.cdt === 'ruc' ? 'Escribe el RUC y se llenan solos la razón social y la dirección.' : F.cdt === 'dni' ? 'Escribe el DNI y se llena solo el nombre.' : ''}</small></label>
+      <label class="af">Número<input class="a-in" name="fcdoc" inputmode="numeric" maxlength="11" value="${esc(F.cdoc)}"${F.cdt === 'ninguno' ? ' disabled' : ''}><small class="doc-st" data-fcst>${(fac ? 'ruc' : F.cdt) === 'ruc' ? 'Escribe el RUC y se llenan solos la razón social y la dirección.' : F.cdt === 'dni' ? 'Escribe el DNI y se llena solo el nombre.' : ''}</small></label>
       <label class="af span2">${fac ? 'Razón social' : 'Nombre completo'}<input class="a-in" name="fcname" maxlength="200" value="${esc(F.cname)}"></label>
-      ${fac ? `<label class="af span2">Dirección fiscal del cliente<input class="a-in" name="fcaddr" maxlength="300" value="${esc(F.caddr)}"></label>` : ''}
+      ${fac ? `<label class="af span2">Dirección fiscal del cliente<input class="a-in" name="fcaddr" maxlength="300" value="${esc(F.caddr)}"><small>Si el RUC empieza con 10 y SUNAT no tiene dirección, déjala vacía.</small></label>` : ''}
       ${F.entrega.on ? `<label class="af span2">Dirección donde se entrega el bien o se presta el servicio<input class="a-in" name="fdir" maxlength="300" value="${esc(F.entrega.dir)}"></label>` : ''}
     </div>`;
 }
@@ -188,7 +188,9 @@ function validate(){
   const fac = F.doc === 'factura';
   if (step === 0){
     if (fac && !/^(10|20)\d{9}$/.test(F.cdoc)) return err('El RUC tiene 11 números y empieza con 10 o 20.');
-    if (fac && (!F.cname || !F.caddr)) return err('Para una factura escribe la razón social y la dirección fiscal del cliente.');
+    if (fac && !F.cname) return err('Para una factura escribe la razón social del cliente.');
+    // RUC 20 (empresa): SUNAT siempre tiene su dirección fiscal. RUC 10 (persona con negocio) puede no tenerla: se deja vacía.
+    if (fac && !F.caddr && /^20/.test(F.cdoc)) return err('Para una factura a una empresa escribe su dirección fiscal.');
     if (F.cdt === 'dni' && !/^\d{8}$/.test(F.cdoc)) return err('El DNI tiene 8 números.');
     if (F.cdt === 'ce' && !/^[A-Z0-9]{8,12}$/i.test(F.cdoc)) return err('Revisa el número del carné de extranjería.');
     if (F.cdt === 'ruc' && !fac && !/^(10|20)\d{9}$/.test(F.cdoc)) return err('El RUC tiene 11 números y empieza con 10 o 20.');
