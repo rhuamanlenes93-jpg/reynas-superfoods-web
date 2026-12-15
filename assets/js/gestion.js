@@ -18,8 +18,103 @@ const gErr = err => /does not exist|relation|schema cache|PGRST20[05]/i.test(Str
 
 /* ---------- productos con stock (compartido) ---------- */
 let PRODS = [];
-async function loadProds(){ PRODS = await T('products', 'select=id,name,category,unit,price,stock,min_stock,cost,active&order=category.asc,name.asc'); return PRODS; }
-const prodOpts = (sel = '') => '<option value="">— Elige un producto —</option>' + PRODS.map(p => `<option value="${p.id}"${p.id === sel ? ' selected' : ''}>${esc(p.name)}${p.unit ? ' · ' + esc(p.unit) : ''}</option>`).join('');
+async function loadProds(){ PRODS = await T('products', 'select=id,name,doc_name,category,unit,doc_unit,price,sale_price,stock,min_stock,cost,active&order=category.asc,name.asc'); PRODS.sort((a, b) => dn(a).localeCompare(dn(b), 'es')); return PRODS; }
+// nombre que sale en inventario, cotizaciones y comprobantes (ej. "Harina de arroz"); precio de venta sin IGV
+const dn = p => (p && (p.doc_name || p.name)) || '';
+const sp = p => p ? (p.sale_price != null ? Number(p.sale_price) : null) : null;
+const prodOpts = (sel = '') => '<option value="">— Elige un producto —</option>' + PRODS.map(p => `<option value="${p.id}"${p.id === sel ? ' selected' : ''}>${esc(dn(p))}${p.unit ? ' · ' + esc(p.unit) : ''}</option>`).join('');
+
+/* ---------- buscador de productos (sin tildes, mayúsculas ni errores pequeños) ----------
+   "lucuma", "LÚCUMA" o "lucma" encuentran "Harina de lúcuma"; basta una palabra. */
+const nz = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9%.]+/g, ' ').trim();
+const STOP = new Set(['de', 'del', 'la', 'el', 'en', 'y', 'con', 'x', 'por']);
+function lev(a, b){ if (a === b) return 0; const m = a.length, n = b.length; if (!m || !n) return m || n; let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++){ const cur = [i]; for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; } return prev[n]; }
+function matchScore(q, text){
+  const toks = nz(q).split(' ').filter(t => t && !STOP.has(t)); if (!toks.length) return 0;
+  const words = nz(text).split(' '); let score = 0;
+  for (const t of toks){
+    let best = 0;
+    for (const w of words){
+      if (w === t) best = Math.max(best, 10);
+      else if (w.startsWith(t)) best = Math.max(best, 8);
+      else if (t.length >= 3 && w.includes(t)) best = Math.max(best, 5);
+      else if (t.length >= 4){ const tol = t.length >= 7 ? 2 : 1; if (lev(t, w.slice(0, t.length)) <= tol || lev(t, w) <= tol) best = Math.max(best, 3); }
+    }
+    if (!best) return 0; score += best;
+  }
+  return score;
+}
+const findProds = (q, max = 8) => PRODS.map(p => [p, matchScore(q, dn(p) + ' ' + p.name + ' ' + p.category) + (nz(dn(p)).startsWith(nz(q)) ? 4 : 0)]).filter(x => x[1] > 0)
+  .sort((a, b) => b[1] - a[1] || dn(a[0]).localeCompare(dn(b[0]), 'es')).slice(0, max).map(x => x[0]);
+// lista de sugerencias bajo un campo de texto; onPick(producto)
+const sgBox = document.createElement('div'); sgBox.className = 'sg-box'; sgBox.hidden = true; sgBox.setAttribute('role', 'listbox'); document.body.appendChild(sgBox);
+let sgFor = null, sgList = [], sgI = -1;
+const sgHide = () => { sgBox.hidden = true; sgFor = null; };
+function sgShow(inp){
+  const q = inp.value.trim(); sgList = q ? findProds(q) : []; sgI = -1; sgFor = inp;
+  if (!sgList.length){ sgBox.innerHTML = q ? '<div class="sg-none">No está en tu inventario: puedes escribirlo igual.</div>' : ''; if (!q) return sgHide(); }
+  else sgBox.innerHTML = sgList.map((p, i) => `<button type="button" class="sg-it" role="option" data-i="${i}"><span><b>${esc(dn(p))}</b><small>${esc(p.category)} · stock ${qty(p.stock)}</small></span><em>${sp(p) != null ? 'S/ ' + S2(sp(p)) : 'sin precio'}</em></button>`).join('');
+  const r = inp.getBoundingClientRect(), below = innerHeight - r.bottom > 240;
+  Object.assign(sgBox.style, { left: r.left + 'px', width: Math.max(r.width, 300) + 'px', top: below ? (r.bottom + 4) + 'px' : 'auto', bottom: below ? 'auto' : (innerHeight - r.top + 4) + 'px' });
+  sgBox.hidden = false;
+}
+const sgMark = () => sgBox.querySelectorAll('.sg-it').forEach((b, i) => b.classList.toggle('on', i === sgI));
+function attachSuggest(inp, onPick){
+  inp.setAttribute('autocomplete', 'off'); inp.removeAttribute('list');
+  const pick = p => { sgHide(); onPick(p); };
+  inp.addEventListener('input', () => sgShow(inp));
+  inp.addEventListener('focus', () => { if (inp.value.trim()) sgShow(inp); });
+  inp.addEventListener('blur', () => setTimeout(() => { if (sgFor === inp) sgHide(); }, 150));
+  inp.addEventListener('keydown', e => {
+    if (sgBox.hidden || sgFor !== inp || !sgList.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp'){ e.preventDefault(); sgI = (sgI + (e.key === 'ArrowDown' ? 1 : -1) + sgList.length) % sgList.length; sgMark(); }
+    else if (e.key === 'Enter' && sgI >= 0){ e.preventDefault(); pick(sgList[sgI]); }
+    else if (e.key === 'Escape'){ e.stopPropagation(); sgHide(); }
+  });
+  inp._sgPick = pick;
+}
+sgBox.addEventListener('mousedown', e => e.preventDefault());
+sgBox.addEventListener('click', e => { const b = e.target.closest('.sg-it'); if (b && sgFor?._sgPick) sgFor._sgPick(sgList[+b.dataset.i]); });
+addEventListener('scroll', e => { if (!sgBox.hidden && !sgBox.contains(e.target)) sgHide(); }, true);
+addEventListener('resize', sgHide);
+/* ---------- RUC / DNI → razón social y dirección (como en Phuyusoft) ----------
+   Primero busca en tus clientes guardados; si no está, consulta SUNAT/RENIEC por la función "consulta-documento". */
+const docCache = {};
+async function lookupDoc(tipo, numero){
+  const k = tipo + numero; if (docCache[k]) return docCache[k];
+  try {
+    const [c] = await T('customers', `select=name,address&doc_number=eq.${encodeURIComponent(numero)}&limit=1`);
+    if (c?.name && (tipo !== 'ruc' || c.address)) return (docCache[k] = { ok: true, nombre: c.name, direccion: c.address || '', fuente: 'tus clientes' });
+  } catch {}
+  const r = await sb('/functions/v1/consulta-documento', { method:'POST', auth:true, body:{ tipo, numero } });
+  if (r?.ok) docCache[k] = { ...r, fuente: tipo === 'ruc' ? 'SUNAT' : 'RENIEC' };
+  return r?.ok ? docCache[k] : r;
+}
+// typeOf(): 'ruc'|'dni'|otro · numEl, nameEl, addrEl (opcional), stEl (texto de ayuda)
+function wireDocLookup({ typeOf, numEl, nameEl, addrEl, stEl, onFill }){
+  let last = '';
+  const run = async () => {
+    const tipo = typeOf(), n = numEl.value.replace(/\D/g, '');
+    const full = (tipo === 'ruc' && n.length === 11) || (tipo === 'dni' && n.length === 8);
+    if (!full || n === last) return; last = n;
+    stEl.textContent = 'Buscando…'; stEl.className = 'doc-st';
+    try {
+      const r = await lookupDoc(tipo, n);
+      if (numEl.value.replace(/\D/g, '') !== n) return;
+      if (!r?.ok){ stEl.textContent = r?.message || 'No se encontró: escríbelo a mano.'; stEl.className = 'doc-st warn'; last = r?.code === 'caido' ? '' : n; return; }
+      if (r.nombre) nameEl.value = r.nombre;
+      if (addrEl && r.direccion) addrEl.value = r.direccion;
+      const est = r.estado && !/^activo$/i.test(r.estado) ? ` · Ojo: SUNAT lo muestra ${r.estado}` : (r.condicion && !/^habido$/i.test(r.condicion) ? ` · Ojo: condición ${r.condicion}` : '');
+      stEl.textContent = `Datos traídos de ${r.fuente}${est}. Revísalos.`; stEl.className = 'doc-st ' + (est ? 'warn' : 'ok');
+      onFill?.(r);
+    } catch (err) { stEl.textContent = 'No se pudo buscar ahora: escríbelo a mano.'; stEl.className = 'doc-st warn'; last = ''; }
+  };
+  numEl.addEventListener('input', run); numEl.addEventListener('change', run);
+  if (numEl.value) setTimeout(() => { if (!nameEl.value) run(); else last = numEl.value.replace(/\D/g, ''); }, 0);
+}
+window.rsfDoc = { lookup: lookupDoc, wire: wireDocLookup };
+window.rsfProds = { load: loadProds, list: () => PRODS, dn, sp, find: findProds, attach: attachSuggest };
 
 /* ---------- panel lateral (formulario) compartido ---------- */
 admin.insertAdjacentHTML('beforeend', `<div class="drawer-a" id="gDrawer" hidden><div class="scrim-a" data-gclose></div>
@@ -262,35 +357,40 @@ const UNITS = [['NIU','Unidad','UND'],['KGM','Kilogramo','KG'],['SA','Saco','SAC
 const uShort = c => (UNITS.find(u => u[0] === c) || [, , 'UND'])[2];
 const uOpts = sel => UNITS.map(([c, t]) => `<option value="${c}"${(sel || 'NIU') === c ? ' selected' : ''}>${t}</option>`).join('');
 function linesHTML(items, priceLabel = 'Precio c/u', cur = 'PEN'){
-  return `<datalist id="gProdList">${PRODS.map(p => `<option value="${esc(p.name)}">${p.price != null ? 'S/ ' + S2(Number(p.price)) : ''}</option>`).join('')}</datalist>
-    <div class="g-lines" data-glines><div class="g-ln g-lh"><span>Producto o servicio</span><span>Unidad</span><span>Cant.</span><span>${priceLabel}</span><span>Importe</span><span></span></div>
+  return `<div class="g-lines" data-glines><div class="g-ln g-lh"><span>Producto o servicio</span><span>Unidad</span><span>Cant.</span><span>${priceLabel}</span><span>Importe</span><span></span></div>
     ${(items.length ? items : [{}]).map(lineHTML).join('')}</div>
     <button class="btn ghost sm" type="button" data-gadd>${ico('plus')}Agregar línea</button>
-    <p class="hint">Escribe el producto o elige uno de tu inventario: el precio se llena solo y lo puedes cambiar.</p>
+    <p class="hint">Escribe una palabra (por ejemplo <b>lúcuma</b> o <b>maca roja</b>) y elige de la lista: el nombre, la unidad y el precio se llenan solos y los puedes cambiar.</p>
     <div class="g-total">Total: <b data-gtotal data-cur="${esc(cur)}">S/ 0.00</b></div>`;
 }
-const lineHTML = (l = {}) => `<div class="g-ln" data-pid="${esc(l.pid || '')}"><input class="a-in" data-l="name" list="gProdList" value="${esc(l.name || '')}" placeholder="Ej.: Harina de lúcuma (saco x 25 kg)" maxlength="250" aria-label="Producto o servicio">
+const lineHTML = (l = {}) => `<div class="g-ln" data-pid="${esc(l.pid || '')}"><input class="a-in" data-l="name" value=""${esc(l.name || '')}" placeholder="Ej.: Harina de lúcuma (saco x 25 kg)" maxlength="250" aria-label="Producto o servicio">
   <select class="a-in" data-l="unit" aria-label="Unidad">${uOpts(l.unit)}</select>
   <input class="a-in" data-l="qty" inputmode="decimal" value="${esc(l.qty ?? 1)}" aria-label="Cantidad">
   <input class="a-in" data-l="price" inputmode="decimal" value="${l.price != null && l.price !== '' ? esc(S2(Number(l.price))) : ''}" placeholder="0.00" aria-label="Precio">
   <span class="lsum"></span><button class="btn icon" type="button" data-gldel aria-label="Quitar línea">${ico('x')}</button></div>`;
-const prodByName = n => { const k = norm(String(n || '').trim()); return k ? PRODS.find(p => norm(p.name) === k) : null; };
+const prodByName = n => { const k = nz(n); return k ? PRODS.find(p => nz(dn(p)) === k || nz(p.name) === k) : null; };
 function wireLines(priceKey = 'price', onCalc){
   const wrap = gForm.querySelector('[data-glines]');
   const sym = () => CUR[gForm.querySelector('[data-gtotal]').dataset.cur] || 'S/';
   const calc = () => { let t = 0; wrap.querySelectorAll('.g-ln:not(.g-lh)').forEach(r => { const s = num(r.querySelector('[data-l=qty]').value) * num(r.querySelector('[data-l=price]').value); t += s; r.querySelector('.lsum').textContent = sym() + ' ' + S2(s); }); gForm.querySelector('[data-gtotal]').textContent = sym() + ' ' + S2(t); onCalc?.(Math.round(t * 100) / 100); };
+  const priceOf = p => priceKey === 'cost' ? (p.cost != null ? Number(p.cost) : null) : sp(p);
+  const fill = (row, p) => {
+    const nm = row.querySelector('[data-l=name]'); nm.value = dn(p); row.dataset.pid = p.id;
+    if (p.doc_unit && row.querySelector(`[data-l=unit] option[value="${p.doc_unit}"]`)) row.querySelector('[data-l=unit]').value = p.doc_unit;
+    const pr = row.querySelector('[data-l=price]'), v = priceOf(p);
+    if (v != null && (!pr.value || pr.dataset.auto)){ pr.value = S2(v); pr.dataset.auto = '1'; }
+    calc(); row.querySelector('[data-l=qty]').focus(); row.querySelector('[data-l=qty]').select();
+  };
+  const wire = row => { const nm = row.querySelector('[data-l=name]'); if (nm && !nm._sg){ nm._sg = 1; attachSuggest(nm, p => fill(row, p)); } };
+  wrap.querySelectorAll('.g-ln:not(.g-lh)').forEach(wire);
   wrap.addEventListener('input', e => {
-    if (e.target.matches('[data-l=name]')){
-      const row = e.target.closest('.g-ln'), p = prodByName(e.target.value);
-      row.dataset.pid = p ? p.id : '';
-      const pr = row.querySelector('[data-l=price]');
-      if (p && !pr.value && p[priceKey] != null) pr.value = S2(Number(p[priceKey]));
-    }
+    if (e.target.matches('[data-l=name]')){ const row = e.target.closest('.g-ln'), p = prodByName(e.target.value); row.dataset.pid = p ? p.id : ''; }
+    if (e.target.matches('[data-l=price]')) delete e.target.dataset.auto;
     calc();
   });
   wrap.addEventListener('change', calc);
   wrap.addEventListener('click', e => { if (e.target.closest('[data-gldel]')){ e.target.closest('.g-ln').remove(); calc(); } });
-  gForm.querySelector('[data-gadd]').addEventListener('click', () => { wrap.insertAdjacentHTML('beforeend', lineHTML()); calc(); wrap.lastElementChild.querySelector('input').focus(); });
+  gForm.querySelector('[data-gadd]').addEventListener('click', () => { wrap.insertAdjacentHTML('beforeend', lineHTML()); wire(wrap.lastElementChild); calc(); wrap.lastElementChild.querySelector('input').focus(); });
   calc(); return calc;
 }
 function readLines(){
@@ -331,37 +431,72 @@ const qty = n => S2(Number(n)).replace(/\.00$/, '');
 const stState = p => Number(p.stock) <= 0 ? ['red', 'Agotado'] : (p.min_stock != null && Number(p.stock) <= Number(p.min_stock)) ? ['amber', 'Poco stock'] : ['green', 'Disponible'];
 async function renderInv(){
   const box = $('#gv_inv'); let sel = 'todos';
-  box.innerHTML = '<div data-galert></div>' + topBar('Buscar producto…') + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div>';
+  box.innerHTML = '<div data-galert></div>' + topBar('Buscar producto (ej.: lúcuma, maca roja)…', 'Agregar producto') + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div>';
   const card = p => {
     const [col, lab] = stState(p), min = p.min_stock != null ? Number(p.min_stock) : null;
     const pct = Math.max(4, Math.min(100, min ? Number(p.stock) / (min * 2) * 100 : Number(p.stock) > 0 ? 100 : 4));
     return `<article class="g-card g-inv" data-id="${p.id}">
-      <div class="g-card-h"><div><h3>${esc(p.name)}</h3><span class="g-tag">${esc(p.unit || p.category)}</span></div><span class="pill ${col}">${lab}</span></div>
+      <div class="g-card-h"><div><h3>${esc(dn(p))}</h3><span class="g-tag">${esc(p.category)}${p.active ? '' : ' · solo inventario'}</span></div><span class="pill ${col}">${lab}</span></div>
+      <button class="g-price${sp(p) == null ? ' empty' : ''}" type="button" data-gcfg title="Cambiar precio">${sp(p) != null ? `<b>S/ ${S2(sp(p))}</b><span>precio de venta sin IGV · con IGV S/ ${S2(sp(p) * 1.18)}</span>` : `<b>Poner precio</b><span>para que salga solo en cotizaciones y facturas</span>`}</button>
       <div class="g-stock"><b>${qty(p.stock)}</b><span>en stock</span></div>
       <div class="g-meter g-${col}"><i style="width:${pct}%"></i></div>
-      <p class="g-meta">${min != null ? `Mínimo ${qty(min)}` : 'Sin mínimo'} · ${p.cost != null ? `Costo S/ ${S2(p.cost)}` : 'Sin costo'}${p.price != null ? ` · Venta S/ ${S2(p.price)}` : ''}</p>
+      <p class="g-meta">${min != null ? `Mínimo ${qty(min)}` : 'Sin mínimo'} · ${p.cost != null ? `Costo S/ ${S2(p.cost)}` : 'Sin costo'}</p>
       <div class="g-card-f"><button class="btn pri sm" type="button" data-gmv="entrada">${ico('plus')}Entrada</button><button class="btn sec sm" type="button" data-gmv="salida">− Salida</button>
-      ${moreMenu(['<button type="button" data-gmv="ajuste">Ajustar con conteo físico</button>', '<button type="button" data-ghist>Ver historial</button>', '<button type="button" data-gcfg>Stock mínimo y costo</button>'])}</div></article>`;
+      ${moreMenu(['<button type="button" data-gmv="ajuste">Ajustar con conteo físico</button>', '<button type="button" data-ghist>Ver historial</button>', '<button type="button" data-gcfg>Precio, costo y nombre</button>'])}</div></article>`;
+  };
+  /* agregar producto nuevo (solo inventario, no sale en la web) o editar precio, costo, nombre y mínimo */
+  const CATS = () => [...new Set(PRODS.map(p => p.category))].sort((a, b) => a.localeCompare(b, 'es'));
+  const prodForm = p => {
+    const isNew = !p, web = p && p.active;
+    drawer(isNew ? 'Agregar producto' : 'Precio, costo y nombre', `${isNew ? '<p class="hint">El producto queda en tu inventario, cotizaciones y comprobantes. <b>No aparece en la tienda web</b> (eso se hace en Productos).</p>' : `<div class="g-prod-h"><b>${esc(dn(p))}</b><span>Stock actual: <b>${qty(p.stock)}</b></span></div>`}
+      <div class="grid2">
+      <label class="af span2">Nombre en cotizaciones y comprobantes *<input class="a-in" name="dname" required maxlength="120" value="${esc(p ? dn(p) : '')}" placeholder="Ej.: Harina de curry"><small>${web ? `En la tienda web se sigue viendo como “${esc(p.name)}”.` : 'Así aparece en tus cotizaciones, facturas y boletas.'}</small></label>
+      ${isNew || !web ? `<label class="af">Categoría<input class="a-in" name="cat" list="gCatList" maxlength="60" value="${esc(p ? p.category : 'Harinas naturales')}"><datalist id="gCatList">${CATS().map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>` : ''}
+      <label class="af">Unidad<select class="a-in" name="dunit">${uOpts(p?.doc_unit || 'KGM')}</select></label>
+      <label class="af">Precio de venta sin IGV (S/)<input class="a-in" name="sprice" inputmode="decimal" value="${p?.sale_price ?? ''}" placeholder="Ej.: 9.00"><small data-gigv>Con IGV: —</small></label>
+      <label class="af">Costo unitario (S/)<input class="a-in" name="cost" inputmode="decimal" value="${p?.cost ?? ''}" placeholder="Lo que te cuesta a ti"><small>Se actualiza solo con cada compra.</small></label>
+      ${isNew ? '<label class="af">Stock inicial<input class="a-in" name="stock0" inputmode="decimal" placeholder="Ej.: 200"><small>Lo que tienes ahora en el almacén.</small></label>' : ''}
+      <label class="af">Stock mínimo<input class="a-in" name="min" inputmode="decimal" value="${p?.min_stock ?? ''}"><small>Con esta cantidad o menos te avisamos arriba.</small></label>
+      </div>`, async () => {
+      const name = gForm.dname.value.trim(); if (!name) return bad('Escribe el nombre del producto.');
+      const opt = (k, v) => gForm[k].value.trim() === '' ? null : num(gForm[k].value);
+      const body = { doc_name: name, doc_unit: gForm.dunit.value, sale_price: opt('sprice'), cost: opt('cost'), min_stock: opt('min') };
+      if (gForm.cat) body.category = gForm.cat.value.trim() || 'Otros';
+      if (isNew){
+        if (PRODS.some(x => nz(dn(x)) === nz(name))) return bad('Ya tienes un producto con ese nombre: búscalo en la lista.');
+        const [row] = await INS('products', { ...body, name, active: false, sort: 999, show_price: false });
+        const s0 = opt('stock0'); if (s0 > 0) await INS('stock_moves', { product_id: row.id, qty: s0, kind: 'entrada', note: 'Stock inicial' });
+        aMsg(`Listo: agregaste "${name}"${s0 > 0 ? ` con ${qty(s0)} en stock` : ''}.`);
+      } else {
+        if (!web) body.name = name;
+        await UPD('products', p.id, body); aMsg('Guardado.');
+      }
+      await loadProds(); draw(); return true;
+    }, isNew ? 'Agregar producto' : 'Guardar');
+    const upd = () => { const v = num(gForm.sprice.value); gForm.querySelector('[data-gigv]').textContent = v > 0 ? `Con IGV (18 %): S/ ${S2(v * 1.18)}` : 'Es el precio que sale solo al cotizar o facturar.'; };
+    gForm.sprice.addEventListener('input', upd); upd();
   };
   const draw = () => {
     const q = norm(box.querySelector('[data-gq]').value.trim());
-    const low = PRODS.filter(p => stState(p)[1] !== 'Disponible');
-    box.querySelector('[data-galert]').innerHTML = low.length ? `<div class="g-alert">${SVG(I.alert)}<div><b>${low.length} ${low.length === 1 ? 'producto necesita' : 'productos necesitan'} reponerse</b><span>${low.slice(0, 4).map(p => `${esc(p.name)} (${qty(p.stock)})`).join(' · ')}${low.length > 4 ? '…' : ''}</span></div></div>` : '';
+    const low = PRODS.filter(p => p.min_stock != null && stState(p)[1] !== 'Disponible'); // solo los que tienen stock mínimo puesto
+    box.querySelector('[data-galert]').innerHTML = low.length ? `<div class="g-alert">${SVG(I.alert)}<div><b>${low.length} ${low.length === 1 ? 'producto necesita' : 'productos necesitan'} reponerse</b><span>${low.slice(0, 4).map(p => `${esc(dn(p))} (${qty(p.stock)})`).join(' · ')}${low.length > 4 ? '…' : ''}</span></div></div>` : '';
     const n = k => PRODS.filter(p => k === 'todos' || (k === 'bajo' ? stState(p)[1] === 'Poco stock' : k === 'agotado' ? stState(p)[1] === 'Agotado' : stState(p)[1] === 'Disponible')).length;
     box.querySelector('[data-gchips]').innerHTML = chipsHTML([['todos', 'Todos', n('todos')], ['ok', 'Disponibles', n('ok'), '#2E8B57'], ['bajo', 'Poco stock', n('bajo'), '#E0A100'], ['agotado', 'Agotados', n('agotado'), '#C0392B']], sel);
-    const rows = PRODS.filter(p => (!q || norm(p.name + ' ' + p.category).includes(q)) && (sel === 'todos' || (sel === 'bajo' ? stState(p)[1] === 'Poco stock' : sel === 'agotado' ? stState(p)[1] === 'Agotado' : stState(p)[1] === 'Disponible')));
+    const qs = box.querySelector('[data-gq]').value.trim();
+    const rows = (qs ? findProds(qs, 999) : PRODS).filter(p => (sel === 'todos' || (sel === 'bajo' ? stState(p)[1] === 'Poco stock' : sel === 'agotado' ? stState(p)[1] === 'Agotado' : stState(p)[1] === 'Disponible')));
     box.querySelector('[data-glist]').innerHTML = rows.length ? `<div class="g-cards">${rows.map(card).join('')}</div>` : '<p class="aempty">No hay productos con ese filtro.</p>';
   };
   box.querySelector('[data-gq]').addEventListener('input', draw);
   box.addEventListener('click', async e => {
     const ch = e.target.closest('[data-chip]'); if (ch){ sel = ch.dataset.chip; return draw(); }
+    if (e.target.closest('[data-gnew]')) return prodForm(null);
     const row = e.target.closest('[data-id]'); if (!row) return;
     const p = PRODS.find(x => x.id === row.dataset.id); if (!p) return;
     const mv = e.target.closest('[data-gmv]')?.dataset.gmv;
     if (mv){
       const lab = { entrada:'Entrada de mercadería', salida:'Salida de mercadería', ajuste:'Ajustar con conteo físico' }[mv];
       const tip = { entrada:'Úsalo cuando llega mercadería que no registraste como compra.', salida:'Úsalo para mermas, muestras o uso interno. Las ventas con boleta se descuentan solas.', ajuste:'Escribe cuánto contaste en el almacén y el sistema corrige la diferencia.' }[mv];
-      drawer(`${lab}`, `<div class="g-prod-h"><b>${esc(p.name)}</b><span>Stock actual: <b>${qty(p.stock)}</b></span></div><p class="hint">${tip}</p><div class="grid2">
+      drawer(`${lab}`, `<div class="g-prod-h"><b>${esc(dn(p))}</b><span>Stock actual: <b>${qty(p.stock)}</b></span></div><p class="hint">${tip}</p><div class="grid2">
         <label class="af">${mv === 'ajuste' ? 'Cantidad contada' : 'Cantidad'} *<input class="a-in" name="q" inputmode="decimal" required></label>
         <label class="af">Referencia<input class="a-in" name="ref" maxlength="60" placeholder="Ej.: guía 001-245"></label>
         <label class="af span2">Motivo<input class="a-in" name="note" maxlength="300" placeholder="${mv === 'salida' ? 'Ej.: merma, muestra para cliente' : 'Opcional'}"></label></div>`, async () => {
@@ -370,18 +505,12 @@ async function renderInv(){
         const d = mv === 'entrada' ? q : mv === 'salida' ? -q : Math.round((q - Number(p.stock)) * 100) / 100;
         if (!d) return bad('El stock ya es ese número: no hay nada que ajustar.');
         await INS('stock_moves', { product_id: p.id, qty: d, kind: mv, note: gForm.note.value.trim() || null, ref: gForm.ref.value.trim() || null });
-        aMsg(`Listo: "${p.name}" ahora tiene ${qty(Number(p.stock) + d)} en stock.`); await loadProds(); draw(); return true;
+        aMsg(`Listo: "${dn(p)}" ahora tiene ${qty(Number(p.stock) + d)} en stock.`); await loadProds(); draw(); return true;
       }, mv === 'ajuste' ? 'Guardar conteo' : 'Guardar');
     }
-    if (e.target.closest('[data-gcfg]')){
-      drawer('Stock mínimo y costo', `<div class="g-prod-h"><b>${esc(p.name)}</b></div><div class="grid2"><label class="af">Stock mínimo<input class="a-in" name="min" inputmode="decimal" value="${p.min_stock ?? ''}"><small>Cuando quede esta cantidad o menos, te avisamos arriba en rojo.</small></label>
-        <label class="af">Costo unitario (S/)<input class="a-in" name="cost" inputmode="decimal" value="${p.cost ?? ''}"><small>Lo que te cuesta a ti. Se actualiza solo con cada compra.</small></label></div>`, async () => {
-        await sb(`/rest/v1/products?id=eq.${p.id}`, { method:'PATCH', auth:true, body:{ min_stock: gForm.min.value.trim() === '' ? null : num(gForm.min.value), cost: gForm.cost.value.trim() === '' ? null : num(gForm.cost.value) } });
-        aMsg('Guardado.'); await loadProds(); draw(); return true;
-      });
-    }
+    if (e.target.closest('[data-gcfg]')) return prodForm(p);
     if (e.target.closest('[data-ghist]')){
-      drawer('Historial de movimientos', `<div class="g-prod-h"><b>${esc(p.name)}</b><span>Stock actual: <b>${qty(p.stock)}</b></span></div><div data-gh><p class="aempty">Cargando…</p></div>`, null);
+      drawer('Historial de movimientos', `<div class="g-prod-h"><b>${esc(dn(p))}</b><span>Stock actual: <b>${qty(p.stock)}</b></span></div><div data-gh><p class="aempty">Cargando…</p></div>`, null);
       const KL = { entrada:'Entrada', salida:'Salida', ajuste:'Ajuste', venta:'Venta', compra:'Compra', devolucion:'Devolución (nota de crédito)' };
       try {
         const ms = await T('stock_moves', `select=*&product_id=eq.${p.id}&order=created_at.desc&limit=200`);
@@ -491,7 +620,7 @@ async function renderQuo(){
     drawer(title, `<h3 class="sub">Cliente</h3><datalist id="gCliList">${clients.map(x => `<option value="${esc(x.name)}">${esc(x.doc_number || '')}</option>`).join('')}</datalist><div class="grid2">
       <label class="af span2">Nombre o razón social<input class="a-in" name="cname" list="gCliList" maxlength="200" value="${esc(r?.customer_name || '')}" placeholder="Escríbelo o elige uno de tus clientes guardados"></label>
       <label class="af">Documento<select class="a-in" name="dt">${Object.entries(DOCS).map(([k, v]) => `<option value="${k}"${(r?.customer_doc_type || 'ruc') === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
-      <label class="af">Número<input class="a-in" name="doc" maxlength="15" value="${esc(r?.customer_doc || '')}"></label>
+      <label class="af">Número<input class="a-in" name="doc" maxlength="15" value="${esc(r?.customer_doc || '')}"><small class="doc-st" data-gdst>Con RUC o DNI completo se llena solo el nombre.</small></label>
       <label class="af">Correo del cliente<input class="a-in" name="cmail" type="email" maxlength="120" value="${esc(c.customer_email || '')}"></label>
       <label class="af">Teléfono del cliente<input class="a-in" name="cphone" maxlength="30" value="${esc(c.customer_phone || '')}"></label></div>
       <h3 class="sub">Productos</h3>${linesHTML(r?.items || [], 'Precio c/u', r?.currency || 'PEN')}
@@ -535,6 +664,7 @@ async function renderQuo(){
     gForm.querySelector('.g-total').hidden = true;
     ['disc', 'igvOn'].forEach(k => gForm[k].addEventListener(k === 'disc' ? 'input' : 'change', () => showTot(lastSub)));
     gForm.cur.addEventListener('change', () => { gForm.querySelector('[data-gtotal]').dataset.cur = gForm.cur.value; recalc(); });
+    wireDocLookup({ typeOf: () => gForm.dt.value, numEl: gForm.doc, nameEl: gForm.cname, stEl: gForm.querySelector('[data-gdst]') });
     gForm.cname.addEventListener('change', () => { const x = clients.find(y => y.name === gForm.cname.value.trim()); if (x){ gForm.dt.value = x.doc_type || 'dni'; gForm.doc.value = x.doc_number || ''; if (x.email && !gForm.cmail.value) gForm.cmail.value = x.email; if (x.phone && !gForm.cphone.value) gForm.cphone.value = x.phone; } });
   };
 
@@ -782,7 +912,7 @@ async function renderGui(){
       <h3 class="sub">2. Destinatario</h3><datalist id="gCliList2">${clients.map(c => `<option value="${esc(c.name)}">${esc(c.doc_number || '')}</option>`).join('')}</datalist><div class="grid2">
       <label class="af span2">Nombre o razón social<input class="a-in" name="cname" list="gCliList2" maxlength="200" value="${esc(r?.customer_name || '')}" placeholder="Escríbelo o elige uno de tus clientes"></label>
       <label class="af">Documento<select class="a-in" name="cdt">${['ruc','dni','ce'].map(k => `<option value="${k}"${(r?.customer_doc_type || 'ruc') === k ? ' selected' : ''}>${DOCS[k]}</option>`).join('')}</select></label>
-      <label class="af">Número<input class="a-in" name="cdoc" maxlength="15" value="${esc(r?.customer_doc || '')}"></label></div>
+      <label class="af">Número<input class="a-in" name="cdoc" maxlength="15" value="${esc(r?.customer_doc || '')}"><small class="doc-st" data-gdst>Con RUC o DNI completo se llena solo el nombre.</small></label></div>
       <h3 class="sub">3. Bienes a trasladar</h3>${linesHTML(r?.items || [], 'Precio ref.')}
       <div class="grid2"><label class="af">Peso bruto total<input class="a-in" name="gw" inputmode="decimal" value="${r?.gross_weight ?? ''}" placeholder="Ej.: 200"></label>
       <label class="af">Unidad del peso<select class="a-in" name="wu"><option value="KGM"${(r?.weight_unit || 'KGM') === 'KGM' ? ' selected' : ''}>Kilogramos</option><option value="TNE"${r?.weight_unit === 'TNE' ? ' selected' : ''}>Toneladas</option></select></label></div>
@@ -820,6 +950,7 @@ async function renderGui(){
     }, 'Guardar y ver guía');
     gForm.querySelectorAll('[name=tm]').forEach(x => x.addEventListener('change', () => { const p = gForm.querySelector('[name=tm]:checked').value === 'publico'; gForm.querySelector('[data-tpub]').hidden = !p; gForm.querySelector('[data-tpriv]').hidden = p; }));
     gForm.querySelectorAll('[data-gbr]').forEach(x => x.addEventListener('click', () => { const br = BRANCHES.find(y => String(y.id) === x.dataset.gbr); if (br){ gForm.origin.value = br.address || ''; gForm.oubi.value = br.ubigeo || ''; } }));
+    wireDocLookup({ typeOf: () => gForm.cdt.value, numEl: gForm.cdoc, nameEl: gForm.cname, stEl: gForm.querySelector('[data-gdst]') });
     gForm.cname.addEventListener('change', () => { const c = clients.find(x => x.name === gForm.cname.value.trim()); if (c){ gForm.cdt.value = c.doc_type === 'dni' || c.doc_type === 'ce' ? c.doc_type : 'ruc'; gForm.cdoc.value = c.doc_number || ''; if (c.address && !gForm.dest.value) gForm.dest.value = c.address; } });
     wireLines('price');
   };

@@ -747,3 +747,19 @@ alter table public.stock_moves drop constraint if exists stock_moves_kind_check;
 alter table public.stock_moves add constraint stock_moves_kind_check check (kind in ('entrada','salida','ajuste','venta','compra','devolucion'));
 -- private.invoice_stock_out(): la venta baja el stock; la nota de crédito por anulación o devolución (motivos 01, 02, 06, 07) lo devuelve.
 -- Índices de claves foráneas de Gestión (cash_moves, cash_sessions, purchases, quotes, staff).
+
+-- =====================================================================
+-- 23. Correcciones de Reyna (15/12): nombre "Harina de …", precio de venta,
+--     productos solo de inventario y permisos del vendedor en Inventario
+-- =====================================================================
+alter table public.products add column if not exists doc_name text, add column if not exists sale_price numeric check (sale_price is null or sale_price >= 0);
+alter table public.products add column if not exists doc_unit text check (doc_unit is null or doc_unit ~ '^[A-Z0-9]{2,3}$');
+update public.products set doc_name = 'Harina de ' || lower(name) where doc_name is null and category in ('Harinas naturales','Harinas gelatinizadas') and name !~* '^harina';
+update public.products set doc_name = 'Extracto en polvo de ' || lower(left(name,1)) || substr(name,2) where doc_name is null and category='Extractos atomizados' and name !~* 'atomizad';
+update public.products set doc_unit = 'KGM' where doc_unit is null and category in ('Harinas naturales','Harinas gelatinizadas','Extractos atomizados');
+create policy products_staff_read on public.products for select to authenticated using ((select private.is_staff()));
+create policy products_staff_insert on public.products for insert to authenticated with check ((select private.is_staff()) and active = false);
+create policy products_staff_update on public.products for update to authenticated using ((select private.is_staff())) with check ((select private.is_staff()));
+create policy stock_moves_staff_read on public.stock_moves for select to authenticated using ((select private.is_staff()));
+create policy stock_moves_staff_insert on public.stock_moves for insert to authenticated with check ((select private.is_staff()) and kind in ('entrada','salida','ajuste'));
+-- (trigger private.guard_staff_product: el vendedor no cambia lo que se ve en la tienda web)

@@ -487,7 +487,7 @@ select.a-in{padding-right:34px}
 .b-sum b{color:var(--ink)}
 /* modo vendedor: solo caja, cotizaciones, clientes e inventario (solo ver) */
 .is-staff .adm-nav [data-view]:not([data-view=caja]):not([data-view=quo]):not([data-view=cli]):not([data-view=inv]){display:none}
-.is-staff [data-gmv],.is-staff .g-more:has([data-gcfg]),.is-staff [data-gqset],.is-staff [data-gbill],.is-staff [data-gdone],.is-staff #gv_cli [data-gdel],.is-staff #gv_cli [data-gedit],.is-staff .g-alert{display:none !important}
+.is-staff [data-gqset],.is-staff [data-gbill],.is-staff [data-gdone],.is-staff #gv_cli [data-gdel],.is-staff #gv_cli [data-gedit]{display:none !important}
 .is-staff .g-card-f:empty{display:none}
 /* guía: pasos y modalidad */
 .g-steps{list-style:none;display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px;counter-reset:gs}
@@ -591,3 +591,19 @@ select.a-in{padding-right:34px}
 .f-ir.f-nc.off{opacity:.5}
 .f-note{font-weight:400;color:var(--muted);font-size:12.5px;margin-left:6px}
 @media (max-width:860px){.f-ir.f-nc{grid-template-columns:28px 64px minmax(0,1fr) 84px}.f-ir.f-nc>span:nth-child(5),.f-ir.f-nc>span:nth-child(6){display:none}}
+
+/* precio de venta en la tarjeta de inventario */
+.g-price{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;text-align:left;font:inherit;background:var(--green-soft);border:1px solid transparent;border-radius:12px;padding:8px 12px;cursor:pointer;transition:border-color .2s}
+.g-price b{font-size:17px;color:var(--ink)}.g-price span{font-size:12px;color:var(--muted)}
+.g-price:hover{border-color:var(--green)}.g-price:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.g-price.empty{background:#fff;border:1px dashed var(--line)}.g-price.empty b{color:var(--green);font-size:14.5px}
+/* sugerencias del buscador de productos */
+.sg-box{position:fixed;z-index:9999;max-height:300px;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(20,40,25,.16);padding:4px}
+.sg-it{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;font:inherit;background:none;border:0;border-radius:8px;padding:8px 10px;cursor:pointer;color:var(--ink)}
+.sg-it span{display:flex;flex-direction:column;min-width:0}.sg-it b{font-size:14px;font-weight:600}.sg-it small{font-size:12px;color:var(--muted)}
+.sg-it em{font-style:normal;font-size:13px;color:var(--green);white-space:nowrap}
+.sg-it:hover,.sg-it.on{background:var(--green-soft)}.sg-it:focus-visible{outline:2px solid var(--green)}
+.sg-none{padding:10px 12px;font-size:13px;color:var(--muted)}
+/* aviso bajo el número de RUC/DNI */
+.doc-st{display:block;margin-top:4px;font-size:12px;color:var(--muted)}
+.doc-st.ok{color:var(--green)}.doc-st.warn{color:#B4671A}

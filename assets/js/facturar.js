@@ -101,7 +101,7 @@ function s1(){
     ${F.currency === 'USD' && F.det.on ? `<label class="af">Tipo de cambio del día (para la detracción en soles)<input class="a-in" name="ftc" inputmode="decimal" value="${F.tc}" placeholder="Ej.: 3.75"></label>` : ''}
     <h3 class="sub">Datos del cliente</h3><div class="grid2">
       <label class="af">Documento<select class="a-in" name="fcdt">${(fac ? [['ruc','RUC']] : [['dni','DNI'],['ce','Carné de extranjería'],['ruc','RUC'],['ninguno','Sin documento']]).map(([k, t]) => `<option value="${k}"${F.cdt === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
-      <label class="af">Número<input class="a-in" name="fcdoc" inputmode="numeric" maxlength="11" value="${esc(F.cdoc)}"${F.cdt === 'ninguno' ? ' disabled' : ''}></label>
+      <label class="af">Número<input class="a-in" name="fcdoc" inputmode="numeric" maxlength="11" value="${esc(F.cdoc)}"${F.cdt === 'ninguno' ? ' disabled' : ''}><small class="doc-st" data-fcst>${F.cdt === 'ruc' ? 'Escribe el RUC y se llenan solos la razón social y la dirección.' : F.cdt === 'dni' ? 'Escribe el DNI y se llena solo el nombre.' : ''}</small></label>
       <label class="af span2">${fac ? 'Razón social' : 'Nombre completo'}<input class="a-in" name="fcname" maxlength="200" value="${esc(F.cname)}"></label>
       ${fac ? `<label class="af span2">Dirección fiscal del cliente<input class="a-in" name="fcaddr" maxlength="300" value="${esc(F.caddr)}"></label>` : ''}
       ${F.entrega.on ? `<label class="af span2">Dirección donde se entrega el bien o se presta el servicio<input class="a-in" name="fdir" maxlength="300" value="${esc(F.entrega.dir)}"></label>` : ''}
@@ -112,12 +112,11 @@ function s2(){
   const c = calc(), e = editIdx >= 0 ? F.items[editIdx] : null;
   const editor = editIdx !== -1 ? `<div class="f-card f-item"><h4>${editIdx === -2 ? 'Nuevo ítem' : 'Editar ítem'}</h4>
       <div class="f-yn f-bs"><label><input type="radio" name="ikind" value="bien"${(e?.kind || 'bien') === 'bien' ? ' checked' : ''}><span>Bien</span></label><label><input type="radio" name="ikind" value="servicio"${e?.kind === 'servicio' ? ' checked' : ''}><span>Servicio</span></label></div>
-      <datalist id="fProdList">${(typeof aProducts !== 'undefined' ? aProducts : []).filter(p => !p.example).map(p => `<option value="${esc(p.name)}">${p.price !== '' ? 'S/ ' + Number(p.price).toFixed(2) + ' con IGV' : ''}</option>`).join('')}</datalist>
       <div class="grid2">
         <label class="af">Cantidad<input class="a-in" name="iqty" inputmode="decimal" value="${e?.qty ?? 1}"></label>
         <label class="af">Unidad de medida<select class="a-in" name="iunit">${UNIDADES.map(([k, t]) => `<option value="${k}"${(e?.unit || (e?.kind === 'servicio' ? 'ZZ' : 'KGM')) === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
         <label class="af">Código (opcional)<input class="a-in" name="icode" maxlength="30" value="${esc(e?.code || '')}"></label><span></span>
-        <label class="af span2">Descripción<textarea class="a-in" name="iname" rows="2" maxlength="250" placeholder="Ej.: HARINA DE LÚCUMA (SACO X 25 KG)">${esc(e?.name || '')}</textarea><small>Escríbelo libre o elige de tu inventario: <input class="a-in f-pick" list="fProdList" placeholder="Buscar en mi inventario…" aria-label="Buscar en mi inventario"></small></label>
+        <label class="af span2">Descripción<textarea class="a-in" name="iname" rows="2" maxlength="250" placeholder="Ej.: HARINA DE LÚCUMA (SACO X 25 KG)">${esc(e?.name || '')}</textarea><small>Escribe una palabra (ej.: <b>lúcuma</b>) y elige de tu inventario: se llenan el nombre, la unidad y el precio. También puedes escribirlo libre.</small></label>
         <label class="af">Valor unitario (sin IGV)<input class="a-in" name="ival" inputmode="decimal" value="${e ? r2(e.value).toFixed(2) : ''}" placeholder="0.00"><small data-ipre></small></label>
         <label class="af">Descuento (opcional)<input class="a-in" name="idisc" inputmode="decimal" value="${e?.disc ? r2(e.disc).toFixed(2) : ''}" placeholder="0.00"></label>
       </div>
@@ -221,6 +220,8 @@ function validate(){
 /* ---------- eventos ---------- */
 function wire(){
   body.querySelectorAll('[name=fdoc],[name=fpago],[name=fdet],[name=fent],[name=fcur],[name=fcdt]').forEach(x => x.addEventListener('change', () => { read(); render(); }));
+  if (body.querySelector('[name=fcdoc]') && window.rsfDoc) window.rsfDoc.wire({ typeOf: () => body.querySelector('[name=fcdt]').value, numEl: body.querySelector('[name=fcdoc]'),
+    nameEl: body.querySelector('[name=fcname]'), addrEl: body.querySelector('[name=fcaddr]'), stEl: body.querySelector('[data-fcst]'), onFill: () => read() });
   body.querySelector('[data-cadd]')?.addEventListener('click', () => { read(); F.cuotas.push({ monto:'', fecha:'' }); render(); });
   body.querySelectorAll('[data-cdel]').forEach(b => b.addEventListener('click', () => { read(); F.cuotas.splice(+b.dataset.cdel, 1); render(); }));
   body.querySelector('[name=dcod]')?.addEventListener('change', e => { const p = e.target.selectedOptions[0].dataset.p; read(); F.det.pct = p; render(); });
@@ -238,13 +239,18 @@ function wire(){
   };
   ed.addEventListener('input', upd); ed.addEventListener('change', upd); upd();
   ed.querySelectorAll('[name=ikind]').forEach(x => x.addEventListener('change', () => { g('iunit').value = x.value === 'servicio' ? 'ZZ' : (g('iunit').value === 'ZZ' ? 'NIU' : g('iunit').value); }));
-  ed.querySelector('.f-pick').addEventListener('change', e => {
-    const p = (typeof aProducts !== 'undefined' ? aProducts : []).find(x => x.name.toLowerCase() === e.target.value.trim().toLowerCase()); if (!p) return;
-    g('iname').value = (p.name + (p.size ? ` (${p.size})` : '')).toUpperCase(); ed.dataset.pid = p.id;
-    const igv = ed.querySelector('[name=iigv]:checked').value;
-    if (p.price !== '') g('ival').value = r2(igv === 'gravado' ? Number(p.price) / 1.18 : Number(p.price)).toFixed(2);
-    e.target.value = ''; upd();
-  });
+  // buscador del inventario dentro de la misma descripción (sin tildes ni mayúsculas, con errores pequeños)
+  const RP = window.rsfProds;
+  if (RP){
+    const fill = p => {
+      g('iname').value = RP.dn(p).toUpperCase(); ed.dataset.pid = p.id;
+      if (p.doc_unit && g('iunit').querySelector(`option[value="${p.doc_unit}"]`)) g('iunit').value = p.doc_unit;
+      if (RP.sp(p) != null) g('ival').value = r2(RP.sp(p)).toFixed(2);
+      upd(); g('iqty').focus(); g('iqty').select();
+    };
+    RP.attach(g('iname'), fill);
+    if (!RP.list().length) RP.load().catch(() => {});
+  }
   ed.querySelector('[data-icancel]').addEventListener('click', () => { editIdx = -1; render(); });
   ed.querySelector('[data-iok]').addEventListener('click', () => {
     const it = { kind: ed.querySelector('[name=ikind]:checked').value, qty: n2(g('iqty').value), unit: g('iunit').value, code: g('icode').value.trim(),

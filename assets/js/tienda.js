@@ -39,7 +39,7 @@ function fromRow(r, adminView){
     desc: r.description || '', hidden: !r.active, example: !!r.is_example };
 }
 async function loadCatalog(){
-  const rows = await sb('/rest/v1/products?select=*&active=is.true&order=sort.asc,name.asc');
+  const rows = await sb('/rest/v1/products?select=id,name,category,price,unit,image_url,description,active,is_example,sort&active=is.true&order=sort.asc,name.asc');
   products = rows.map(r => fromRow(r));
   catalogLoaded = true;
   Object.keys(cart).forEach(id => { if (!products.some(p => p.id === id)) delete cart[id]; });
