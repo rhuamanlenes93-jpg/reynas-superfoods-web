@@ -844,7 +844,7 @@ async function renderCaja(){
   });
 }
 
-/* ---------- GUÍAS DE REMISIÓN (registro interno e impresión) ---------- */
+/* ---------- GUÍAS DE REMISIÓN (electrónicas con Factus, como en SUNAT) ---------- */
 let BRANCHES = [];
 async function loadBranches(){ try { BRANCHES = await T('branches', 'select=*&order=is_main.desc,name.asc'); } catch { BRANCHES = []; } return BRANCHES; }
 function printGuide(r){
@@ -863,42 +863,48 @@ function printGuide(r){
     .sig{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:60px;text-align:center}.sig div{border-top:1px solid #555;padding-top:6px}
     .note{margin-top:14px;font-size:11px;color:#777}.bar{position:fixed;bottom:14px;right:14px}.bar button{font:inherit;padding:8px 14px;border-radius:8px;border:0;background:#3B6E3F;color:#fff;cursor:pointer}@media print{.bar{display:none}body{padding:0}}
     </style></head><body><div class="bar"><button onclick="print()">Imprimir o guardar PDF</button></div>
-    <div class="hd"><img src="${LOGO.startsWith('data:') ? LOGO : location.origin + LOGO}" alt=""><div class="co"><b>${esc(rs)}</b><small>${ruc ? 'RUC ' + esc(ruc) : ''}</small></div><div class="num"><div>GUÍA DE REMISIÓN REMITENTE</div><div>${esc(r.code)}</div></div></div>
-    <div class="g"><div class="bx"><h4>DATOS DEL TRASLADO</h4><table>${kv([['Motivo', r.reason], ['Fecha de inicio', fDate(r.date)], ['Documento relacionado', r.related_doc], ['Peso bruto total', r.gross_weight != null ? `${r.gross_weight} ${r.weight_unit === 'TNE' ? 'TN' : 'KG'}` : '']])}</table></div>
+    <div class="hd"><img src="${LOGO.startsWith('data:') ? LOGO : location.origin + LOGO}" alt=""><div class="co"><b>${esc(rs)}</b><small>${ruc ? 'RUC ' + esc(ruc) : ''}</small></div><div class="num"><div>GUÍA DE REMISIÓN ${r.number ? 'ELECTRÓNICA ' : ''}REMITENTE</div><div>${esc(r.number ? r.series + '-' + r.number : r.code)}</div></div></div>
+    <div class="g"><div class="bx"><h4>DATOS DEL TRASLADO</h4><table>${kv([['Motivo', r.reason], ['Fecha de inicio', fDate(r.date)], ['Documento relacionado', r.related_doc], ['Peso bruto total', r.gross_weight != null ? `${r.gross_weight} ${r.weight_unit === 'TNE' ? 'TN' : 'KG'}` : ''], ['N.° de bultos', r.packages]])}</table></div>
     <div class="bx"><h4>DESTINATARIO</h4><table>${kv([['Nombre o razón social', r.customer_name], [DOCS[r.customer_doc_type] || 'Documento', r.customer_doc]])}</table></div>
     <div class="bx"><h4>PUNTO DE PARTIDA</h4><table>${kv([['Dirección', r.origin], ['Ubigeo', r.origin_ubigeo]])}</table></div>
     <div class="bx"><h4>PUNTO DE LLEGADA</h4><table>${kv([['Dirección', r.destination], ['Ubigeo', r.destination_ubigeo]])}</table></div></div>
-    <div class="bx" style="margin-top:12px"><h4>TRANSPORTE ${pub ? 'PÚBLICO' : 'PRIVADO'}</h4><table>${pub ? kv([['Agencia', r.carrier], ['RUC', r.carrier_ruc], ['Registro MTC', r.carrier_mtc], ['Entrega a la agencia', fDate(r.delivery_date)]]) : kv([['Placa', r.plate], ['Conductor', r.driver], ['DNI', r.driver_doc], ['Licencia', r.driver_license]])}</table></div>
+    <div class="bx" style="margin-top:12px"><h4>TRANSPORTE ${pub ? 'PÚBLICO' : 'PRIVADO'}</h4><table>${pub ? kv([['Agencia', r.carrier], ['RUC', r.carrier_ruc], ['Registro MTC', r.carrier_mtc], ['Entrega a la agencia', fDate(r.delivery_date)]]) : (r.m1l ? kv([['Vehículo', 'Categoría M1 o L (auto pequeño o moto)']]) : kv([['Placa', r.plate], ['Conductor', [r.driver, r.driver_lastname].filter(Boolean).join(' ')], ['DNI', r.driver_doc], ['Licencia', r.driver_license]]))}</table></div>
     <table class="it"><tr><th>N.°</th><th>Cantidad</th><th>Unidad</th><th>Descripción</th></tr>${(r.items || []).map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.qty)}</td><td>${uShort(i.unit)}</td><td>${esc(i.name)}</td></tr>`).join('')}</table>
     ${r.notes ? `<p><b>Observaciones:</b> ${esc(r.notes)}</p>` : ''}
     <div class="sig"><div>Remitente</div><div>Recibí conforme</div></div>
-    <p class="note">Documento interno para acompañar la carga. La guía electrónica ante SUNAT se emite desde el facturador.</p></body></html>`);
+    <p class="note">${r.status === 'emitida' ? 'Representación impresa de la guía de remisión electrónica remitente, emitida ante SUNAT por Factus.' : 'Documento interno para acompañar la carga (aún no emitida ante SUNAT).'}</p></body></html>`);
   w.document.close();
 }
-const GST = { borrador:['amber','Borrador','#E0A100'], emitida:['green','Emitida','#2E8B57'], anulada:['grey','Anulada','#9A9385'] };
+const GST = { borrador:['amber','Borrador','#E0A100'], pendiente:['amber','Enviada','#C98A00'], emitida:['green','Emitida','#2E8B57'], rechazada:['red','Con error','#C0392B'], anulada:['grey','Anulada','#9A9385'] };
+async function sendGuide(r){
+  aMsg('Enviando la guía a SUNAT…');
+  const res = await sb('/functions/v1/emitir-comprobante', { method:'POST', auth:true, body:{ action:'guia', guide_id: r.id, reintentar: r.status === 'rechazada' } });
+  if (res?.ok){ aMsg(`Guía ${res.guide.series}-${res.guide.number} emitida en SUNAT.`); return res.guide; }
+  aMsg(res?.message || 'No se pudo emitir la guía.', ['enviado', 'en_espera'].includes(res?.code) ? 'warn' : 'err'); return null;
+}
 async function renderGui(){
   const box = $('#gv_gui'); let rows = [], clients = [], sel = 'todas';
-  box.innerHTML = `<p class="g-note">Por ahora las guías se registran e imprimen desde aquí. La <b>guía electrónica ante SUNAT</b> se activará cuando Factus confirme el formato.</p>` + topBar('Buscar por guía, destinatario o destino…', 'Nueva guía') + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div>';
+  box.innerHTML = `<p class="g-note">Llénala como en SUNAT: motivo, destinatario, bienes, partida y llegada, y transporte. Primero se guarda como <b>borrador</b>; con <b>Emitir en SUNAT</b> sale la guía electrónica con su número (T…).</p>` + topBar('Buscar por guía, destinatario o destino…', 'Nueva guía') + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div>';
   const row = r => {
     const acts = ['<button type="button" data-gprint>Imprimir</button>'];
-    if (r.status === 'borrador') acts.unshift('<button type="button" data-gedit>Editar</button>');
-    if (r.status !== 'anulada') acts.push('<button type="button" data-gvoid class="dan">Anular</button>');
+    if (['borrador', 'rechazada'].includes(r.status)) acts.unshift('<button type="button" data-gedit>Editar</button>');
+    if (['borrador', 'rechazada'].includes(r.status) && !r.number) acts.push('<button type="button" data-gvoid class="dan">Anular</button>');
     return `<article class="g-row" data-id="${r.id}">
-      <div class="g-row-id"><b>${esc(r.code)}</b><small>${fDate(r.date)}</small></div>
+      <div class="g-row-id"><b>${esc(r.number ? r.series + '-' + r.number : r.code)}</b><small>${fDate(r.date)}</small></div>
       <div class="g-row-main"><b>${esc(r.customer_name || 'Sin destinatario')}</b><small>${esc(r.destination || 'Sin punto de llegada')} · ${esc(r.reason || '')}${r.related_doc ? ' · ' + esc(r.related_doc) : ''} · ${r.transport_mode === 'publico' ? 'por agencia' : 'transporte privado'}</small></div>
       <div class="g-row-amt">${r.items.length} ${r.items.length === 1 ? 'ítem' : 'ítems'}</div>
-      <div><span class="pill ${GST[r.status][0]}">${GST[r.status][1]}</span></div>
-      <div class="g-row-act">${r.status === 'borrador' ? '<button class="btn pri sm" type="button" data-gok>Marcar emitida</button>' : '<button class="btn sec sm" type="button" data-gprint>' + SVG(I.print) + 'Imprimir</button>'}${moreMenu(acts)}</div></article>`;
+      <div><span class="pill ${GST[r.status][0]}" title="${esc(r.message || '')}">${GST[r.status][1]}</span>${r.message && r.status !== 'emitida' ? `<small class="g-gmsg">${esc(r.message)}</small>` : ''}</div>
+      <div class="g-row-act">${['borrador', 'rechazada', 'pendiente'].includes(r.status) ? `<button class="btn pri sm" type="button" data-gsend>${r.status === 'borrador' ? 'Emitir en SUNAT' : 'Reintentar'}</button>` : '<button class="btn sec sm" type="button" data-gprint>' + SVG(I.print) + 'Imprimir</button>'}${moreMenu(acts)}</div></article>`;
   };
   const draw = () => {
     const q = norm(box.querySelector('[data-gq]').value.trim());
-    box.querySelector('[data-gchips]').innerHTML = rows.length ? chipsHTML([['todas', 'Todas', rows.length], ...Object.entries(GST).map(([k, v]) => [k, v[1] + 's', rows.filter(r => r.status === k).length, v[2]])], sel) : '';
-    const rs = rows.filter(r => (sel === 'todas' || r.status === sel) && (!q || norm(`${r.code} ${r.customer_name || ''} ${r.destination || ''}`).includes(q)));
+    box.querySelector('[data-gchips]').innerHTML = rows.length ? chipsHTML([['todas', 'Todas', rows.length], ...Object.entries(GST).filter(([k]) => rows.some(r => r.status === k)).map(([k, v]) => [k, v[1] + 's', rows.filter(r => r.status === k).length, v[2]])], sel) : '';
+    const rs = rows.filter(r => (sel === 'todas' || r.status === sel) && (!q || norm(`${r.code} ${r.series || ''}-${r.number || ''} ${r.customer_name || ''} ${r.destination || ''}`).includes(q)));
     box.querySelector('[data-glist]').innerHTML = !rows.length ? emptyHTML(SVG(ICONS.gui), 'Todavía no hay guías', 'Registra el traslado de mercadería (a un cliente, entre locales o una devolución) e imprímelo para que acompañe la carga.', 'Nueva guía')
       : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay guías con ese filtro.</p>';
   };
   const load = async () => { try { [rows, clients] = await Promise.all([T('dispatch_guides', 'select=*&order=created_at.desc&limit=1000'), T('customers', 'select=id,name,doc_type,doc_number,address&order=name.asc'), loadProds(), loadBranches()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
-  const MOTIVOS = ['Venta','Compra','Traslado entre establecimientos de la misma empresa','Consignación','Devolución','Venta sujeta a confirmación del comprador','Traslado de bienes para transformación','Recojo de bienes transformados','Exportación','Importación','Otros'];
+  const MOTIVOS = ['Venta','Compra','Venta con entrega a terceros','Traslado entre establecimientos de la misma empresa','Consignación','Devolución','Venta sujeta a confirmación del comprador','Traslado de bienes para transformación','Recojo de bienes transformados','Exportación','Importación','Otros'];
   const open = r => {
     const e = typeof empresa === 'object' && empresa ? empresa : {}, bl = typeof billing === 'object' && billing ? billing : {};
     const main = BRANCHES.find(x => x.is_main) || BRANCHES[0];
@@ -908,30 +914,34 @@ async function renderGui(){
       <h3 class="sub">1. Datos del traslado</h3><div class="grid2">
       <label class="af">Motivo del traslado<select class="a-in" name="reason">${MOTIVOS.map(m => `<option${(r?.reason || 'Venta') === m ? ' selected' : ''}>${m}</option>`).join('')}</select></label>
       <label class="af">Fecha de inicio del traslado<input class="a-in" name="date" type="date" value="${r?.date || today()}"></label>
-      <label class="af span2">Documento relacionado<input class="a-in" name="rel" maxlength="60" value="${esc(r?.related_doc || '')}" placeholder="Ej.: Factura E001-341"><small>La factura o boleta de la venta que acompaña la carga.</small></label></div>
+      <label class="af span2">Documento relacionado<input class="a-in" name="rel" maxlength="60" value="${esc(r?.related_doc || '')}" placeholder="Ej.: F002-00000123"><small>La factura o boleta de la venta (serie y número). Si no hay, déjalo vacío.</small></label></div>
       <h3 class="sub">2. Destinatario</h3><datalist id="gCliList2">${clients.map(c => `<option value="${esc(c.name)}">${esc(c.doc_number || '')}</option>`).join('')}</datalist><div class="grid2">
       <label class="af span2">Nombre o razón social<input class="a-in" name="cname" list="gCliList2" maxlength="200" value="${esc(r?.customer_name || '')}" placeholder="Escríbelo o elige uno de tus clientes"></label>
       <label class="af">Documento<select class="a-in" name="cdt">${['ruc','dni','ce'].map(k => `<option value="${k}"${(r?.customer_doc_type || 'ruc') === k ? ' selected' : ''}>${DOCS[k]}</option>`).join('')}</select></label>
       <label class="af">Número<input class="a-in" name="cdoc" maxlength="15" value="${esc(r?.customer_doc || '')}"><small class="doc-st" data-gdst>Con RUC o DNI completo se llena solo el nombre.</small></label></div>
       <h3 class="sub">3. Bienes a trasladar</h3>${linesHTML(r?.items || [], 'Precio ref.')}
       <div class="grid2"><label class="af">Peso bruto total<input class="a-in" name="gw" inputmode="decimal" value="${r?.gross_weight ?? ''}" placeholder="Ej.: 200"></label>
-      <label class="af">Unidad del peso<select class="a-in" name="wu"><option value="KGM"${(r?.weight_unit || 'KGM') === 'KGM' ? ' selected' : ''}>Kilogramos</option><option value="TNE"${r?.weight_unit === 'TNE' ? ' selected' : ''}>Toneladas</option></select></label></div>
+      <label class="af">Unidad del peso<select class="a-in" name="wu"><option value="KGM"${(r?.weight_unit || 'KGM') === 'KGM' ? ' selected' : ''}>Kilogramos</option><option value="TNE"${r?.weight_unit === 'TNE' ? ' selected' : ''}>Toneladas</option></select></label>
+      <label class="af">N.° de bultos (opcional)<input class="a-in" name="pk" inputmode="numeric" value="${r?.packages ?? ''}" placeholder="Ej.: 8"></label></div>
       <h3 class="sub">4. Punto de partida y de llegada</h3><div class="grid2">
       <label class="af span2">Punto de partida<input class="a-in" name="origin" maxlength="300" value="${esc(r?.origin || main?.address || bl.direccion || e.direccion || '')}">${BRANCHES.length > 1 ? `<small>Sucursales: ${BRANCHES.map(x => `<button type="button" class="lnk" data-gbr="${x.id}">${esc(x.name)}</button>`).join(' · ')}</small>` : ''}</label>
-      <label class="af">Ubigeo de partida<input class="a-in" name="oubi" maxlength="6" inputmode="numeric" value="${esc(r?.origin_ubigeo || main?.ubigeo || '')}" placeholder="Ej.: 150133"></label><span></span>
+      <label class="af">Ubigeo de partida<input class="a-in" name="oubi" maxlength="6" inputmode="numeric" value="${esc(r?.origin_ubigeo || main?.ubigeo || '')}" placeholder="Ej.: 150133"><small>6 números (San Juan de Miraflores = 150133).</small></label><span></span>
       <label class="af span2">Punto de llegada<input class="a-in" name="dest" maxlength="300" value="${esc(r?.destination || '')}" placeholder="Dirección del cliente u otra"></label>
-      <label class="af">Ubigeo de llegada<input class="a-in" name="dubi" maxlength="6" inputmode="numeric" value="${esc(r?.destination_ubigeo || '')}"></label></div>
+      <label class="af">Ubigeo de llegada<input class="a-in" name="dubi" maxlength="6" inputmode="numeric" value="${esc(r?.destination_ubigeo || '')}" placeholder="Ej.: 150114"></label>
+      <label class="af" data-gest${r?.reason === 'Traslado entre establecimientos de la misma empresa' ? '' : ' hidden'}>Código SUNAT del local de llegada<input class="a-in" name="dest_est" data-x maxlength="4" inputmode="numeric" value="${esc(r?.dest_establishment || '')}" placeholder="0001"><small>El código de anexo del local en tu ficha RUC.</small></label></div>
       <h3 class="sub">5. Transporte</h3>
       <div class="seg g-seg" role="radiogroup" aria-label="Modalidad de traslado"><label><input type="radio" name="tm" value="privado"${pub ? '' : ' checked'}><span>Transporte privado<small>Con tu vehículo o uno contratado sin agencia</small></span></label><label><input type="radio" name="tm" value="publico"${pub ? ' checked' : ''}><span>Transporte público<small>Por agencia (por ejemplo, a provincia)</small></span></label></div>
-      <div class="grid2" data-tpriv${pub ? ' hidden' : ''}>
-      <label class="af">Placa del vehículo<input class="a-in" name="plate" maxlength="10" value="${esc(r?.plate || '')}" placeholder="ABC-123"></label>
-      <label class="af">DNI del conductor<input class="a-in" name="ddoc" maxlength="12" inputmode="numeric" value="${esc(r?.driver_doc || '')}"></label>
-      <label class="af">Nombre del conductor<input class="a-in" name="driver" maxlength="120" value="${esc(r?.driver || '')}"></label>
-      <label class="af">Licencia de conducir<input class="a-in" name="lic" maxlength="20" value="${esc(r?.driver_license || '')}"></label></div>
+      <div data-tpriv${pub ? ' hidden' : ''}><label class="g-chk"><input type="checkbox" name="m1l"${r?.m1l ? ' checked' : ''}> Es un auto pequeño o una moto (vehículo categoría M1 o L): no se ponen placa ni conductor</label>
+      <div class="grid2" data-tveh${r?.m1l ? ' hidden' : ''}>
+      <label class="af">Placa del vehículo<input class="a-in" name="plate" maxlength="10" value="${esc(r?.plate || '')}" placeholder="ABC123"></label>
+      <label class="af">DNI del conductor<input class="a-in" name="ddoc" maxlength="8" inputmode="numeric" value="${esc(r?.driver_doc || '')}"></label>
+      <label class="af">Nombres del conductor<input class="a-in" name="driver" maxlength="120" value="${esc(r?.driver || '')}"></label>
+      <label class="af">Apellidos del conductor<input class="a-in" name="dln" maxlength="120" value="${esc(r?.driver_lastname || '')}"></label>
+      <label class="af">Licencia de conducir<input class="a-in" name="lic" maxlength="10" value="${esc(r?.driver_license || '')}" placeholder="Q12345678"></label></div></div>
       <div class="grid2" data-tpub${pub ? '' : ' hidden'}>
       <label class="af">RUC de la agencia<input class="a-in" name="cruc" maxlength="11" inputmode="numeric" value="${esc(r?.carrier_ruc || '')}"></label>
       <label class="af">Razón social de la agencia<input class="a-in" name="carrier" maxlength="200" value="${esc(r?.carrier || '')}" placeholder="Ej.: Transportes Mar del Sur"></label>
-      <label class="af">N.° de registro MTC<input class="a-in" name="mtc" maxlength="20" value="${esc(r?.carrier_mtc || '')}"></label>
+      <label class="af">N.° de registro MTC (opcional)<input class="a-in" name="mtc" maxlength="20" value="${esc(r?.carrier_mtc || '')}"></label>
       <label class="af">Fecha de entrega a la agencia<input class="a-in" name="ddate" type="date" value="${r?.delivery_date || ''}"></label></div>
       <label class="af">Observaciones<input class="a-in" name="notes" maxlength="500" value="${esc(r?.notes || '')}"></label>`, async () => {
       let ls; try { ls = readLines(); } catch (err) { return bad(err.message); }
@@ -940,14 +950,20 @@ async function renderGui(){
       if (gForm.cdt.value === 'ruc' && f('cdoc') && !/^(10|20)\d{9}$/.test(f('cdoc'))) return bad('El RUC del destinatario tiene 11 números.');
       if (tm === 'publico' && f('cruc') && !/^(10|20)\d{9}$/.test(f('cruc'))) return bad('El RUC de la agencia tiene 11 números.');
       if (f('oubi') && !/^\d{6}$/.test(f('oubi')) || f('dubi') && !/^\d{6}$/.test(f('dubi'))) return bad('El ubigeo tiene 6 números (por ejemplo 150133).');
+      const est = gForm.querySelector('[data-x]').value.trim(); if (est && !/^\d{4}$/.test(est)) return bad('El código del local tiene 4 números (ej.: 0001).');
+      const m1l = tm === 'privado' && gForm.m1l.checked;
       const body = { reason: gForm.reason.value, date: gForm.date.value || today(), related_doc: f('rel'), customer_name: f('cname'), customer_doc_type: gForm.cdt.value, customer_doc: f('cdoc'),
         items: ls, gross_weight: gForm.gw.value.trim() === '' ? null : num(gForm.gw.value), weight_unit: gForm.wu.value,
         origin: f('origin'), origin_ubigeo: f('oubi'), destination: f('dest'), destination_ubigeo: f('dubi'), transport_mode: tm,
-        plate: tm === 'privado' ? f('plate') : null, driver: tm === 'privado' ? f('driver') : null, driver_doc: tm === 'privado' ? f('ddoc') : null, driver_license: tm === 'privado' ? f('lic') : null,
+        packages: gForm.pk.value.trim() === '' ? null : num(gForm.pk.value), m1l, dest_establishment: est || null,
+        plate: tm === 'privado' && !m1l ? (f('plate') || '').toUpperCase().replace(/[^A-Z0-9]/g, '') || null : null, driver: tm === 'privado' && !m1l ? f('driver') : null, driver_lastname: tm === 'privado' && !m1l ? f('dln') : null,
+        driver_doc: tm === 'privado' && !m1l ? f('ddoc') : null, driver_license: tm === 'privado' && !m1l ? (f('lic') || '').toUpperCase() || null : null,
         carrier: tm === 'publico' ? f('carrier') : null, carrier_ruc: tm === 'publico' ? f('cruc') : null, carrier_mtc: tm === 'publico' ? f('mtc') : null, delivery_date: tm === 'publico' ? (gForm.ddate.value || null) : null, notes: f('notes') };
       const saved = r ? (await UPD('dispatch_guides', r.id, body))[0] : (await INS('dispatch_guides', body))[0];
-      aMsg('Guía guardada.'); await load(); if (saved) printGuide(saved); return true;
-    }, 'Guardar y ver guía');
+      aMsg('Guía guardada como borrador. Revisa y toca "Emitir en SUNAT".'); await load(); return true;
+    }, 'Guardar borrador');
+    gForm.m1l.addEventListener('change', () => { gForm.querySelector('[data-tveh]').hidden = gForm.m1l.checked; });
+    gForm.reason.addEventListener('change', () => { gForm.querySelector('[data-gest]').hidden = gForm.reason.value !== 'Traslado entre establecimientos de la misma empresa'; });
     gForm.querySelectorAll('[name=tm]').forEach(x => x.addEventListener('change', () => { const p = gForm.querySelector('[name=tm]:checked').value === 'publico'; gForm.querySelector('[data-tpub]').hidden = !p; gForm.querySelector('[data-tpriv]').hidden = p; }));
     gForm.querySelectorAll('[data-gbr]').forEach(x => x.addEventListener('click', () => { const br = BRANCHES.find(y => String(y.id) === x.dataset.gbr); if (br){ gForm.origin.value = br.address || ''; gForm.oubi.value = br.ubigeo || ''; } }));
     wireDocLookup({ typeOf: () => gForm.cdt.value, numEl: gForm.cdoc, nameEl: gForm.cname, stEl: gForm.querySelector('[data-gdst]') });
@@ -963,7 +979,11 @@ async function renderGui(){
     try {
       if (e.target.closest('[data-gedit]')) open(r);
       if (e.target.closest('[data-gprint]')) printGuide(r);
-      if (e.target.closest('[data-gok]')){ await UPD('dispatch_guides', r.id, { status:'emitida' }); aMsg(`${r.code} marcada como emitida.`); await load(); }
+      if (e.target.closest('[data-gsend]')){
+        const b = e.target.closest('[data-gsend]'); b.disabled = true;
+        if (!confirm(`¿Emitir la guía para ${r.customer_name || 'el destinatario'} en SUNAT? Después ya no se puede editar.`)){ b.disabled = false; return; }
+        try { const g = await sendGuide(r); await load(); if (g) printGuide(g); } finally { b.disabled = false; }
+      }
       if (e.target.closest('[data-gvoid]') && confirm(`¿Anular ${r.code}?`)){ await UPD('dispatch_guides', r.id, { status:'anulada' }); aMsg(`${r.code} anulada.`); await load(); }
     } catch (err) { aMsg('No se pudo completar. ' + gErr(err), 'err'); }
   });
@@ -1035,7 +1055,7 @@ const MODS = [
   ['prov', SIMPLE.prov.title, SIMPLE.prov.help, () => renderSimple('prov')],
   ['caja', 'Caja', 'Apertura y cierre de caja por empleado, con ventas, ingresos y egresos del día.', renderCaja],
   ['emp', SIMPLE.emp.title, SIMPLE.emp.help, () => renderSimple('emp')],
-  ['gui', 'Guías de remisión', 'Guías para trasladar mercadería: se registran e imprimen.', renderGui],
+  ['gui', 'Guías de remisión', 'Guías de remisión electrónicas para trasladar mercadería, emitidas en SUNAT.', renderGui],
   ['suc', SIMPLE.suc.title, SIMPLE.suc.help, () => renderSimple('suc')],
   ['rep', 'Reportes', 'Cómo va tu negocio, con los datos reales que registras en el panel.', renderRep],
 ];
@@ -1051,7 +1071,7 @@ const INTRO = {
   emp: 'Los datos de tu equipo. Al abrir la caja eliges quién atiende, así sabes cuánto vendió cada uno.',
   suc: 'Tus locales y almacenes. La dirección <b>principal</b> se usa como punto de partida en las guías de remisión.',
   rep: 'Un resumen de cómo va tu negocio: lo que vendiste (comprobantes emitidos), lo que salió (compras y gastos), lo más vendido y cuántas cotizaciones se cerraron. Elige el mes arriba.',
-  gui: 'El documento que acompaña la mercadería cuando la trasladas (a un cliente, entre locales o por agencia). Por ahora se registra e imprime; el envío a SUNAT se activa cuando el facturador lo permita.',
+  gui: 'El documento que acompaña la mercadería cuando la trasladas (a un cliente, entre locales o por agencia). Se emite en SUNAT desde aquí (con Factus) y se puede imprimir para que acompañe la carga.',
 };
 const INFO_IC = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>';
 main.insertAdjacentHTML('beforeend', MODS.map(([k]) => `<section data-v="${k}" hidden><div class="g-intro">${INFO_IC}<p><b>¿Para qué sirve?</b> ${INTRO[k]}</p></div><div id="gv_${k}"></div></section>`).join(''));

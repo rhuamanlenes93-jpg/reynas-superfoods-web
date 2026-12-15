@@ -1,5 +1,5 @@
 // Reyna's Superfoods · Edge Function "emitir-comprobante"
-// Emite una boleta o factura electrónica con el agente Factus (PSE Complexless).
+// Emite boletas, facturas y guías de remisión electrónicas con el agente Factus (PSE Complexless).
 //
 // El agente Factus corre en Docker (puerto 11770) y NO tiene autenticación propia,
 // así que debe publicarse detrás de un túnel/proxy que exija una clave.
@@ -57,6 +57,9 @@ Deno.serve(async (req) => {
   const base = (Deno.env.get('FACTUS_URL') || '').replace(/\/?$/, '/');
   const s3 = (Deno.env.get('FACTUS_MODE') || '').toLowerCase() === 's3';
   if (body.action === 'estado') return json({ ok: true, configurado: base !== '/' || s3, modo: s3 ? 's3' : 'api' });
+
+  // Guía de remisión electrónica (remitente, tipo 09)
+  if (body.action === 'guia') return await emitirGuia(db, Number(body.guide_id), !!body.reintentar, base, s3);
 
   const invoiceId = Number(body.invoice_id);
   if (!invoiceId) return json({ ok: false, message: 'Falta invoice_id' }, 400);
@@ -366,6 +369,171 @@ async function factusPortalPdf(inv: any, billing: any): Promise<{ ok: boolean; p
     return { ok: true, pdf: btoa(bin), file: `${ruc}-${tipo}-${serie}.pdf` };
   } catch (_e) {
     return { ok: false, code: 'error', message: 'No se pudo conectar con el portal de Factus.' };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Guía de remisión electrónica remitente (tipo 09), según los ejemplos YAML que envió Phuyusoft (15/12/2026)
+//   transporte público  -> modalidad-traslado '01' + transportista + fecha-entrega
+//   transporte privado  -> modalidad-traslado '02' + fecha-inicio + placa-vehiculo + conductores
+//   vehículo M1 o L     -> indicador SUNAT_Envio_IndicadorTrasladoVehiculoM1L, sin placa ni conductor
+// La serie (T…) se configura en Facturación → Datos de la empresa (billing.serie_guia).
+// ---------------------------------------------------------------------------
+export const MOTIVOS_GRE: Record<string, string> = {
+  'Venta': '01', 'Compra': '02', 'Venta con entrega a terceros': '03', 'Traslado entre establecimientos de la misma empresa': '04',
+  'Consignación': '05', 'Devolución': '06', 'Recojo de bienes transformados': '07', 'Importación': '08', 'Exportación': '09',
+  'Otros': '13', 'Venta sujeta a confirmación del comprador': '14', 'Traslado de bienes para transformación': '17',
+};
+const DOC_ID: Record<string, string> = { dni: '1', ruc: '6', ce: '4' };
+const up = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim().toUpperCase();
+// "F002-00000123", "Factura E001-341", "B002-5" -> documento relacionado
+export function parseRelDoc(t: string, ruc: string) {
+  const m = String(t || '').toUpperCase().match(/\b((?:EB|[FBE])[A-Z0-9]{2,3})\s*-\s*0*(\d{1,8})\b/);
+  if (!m) return null;
+  const serie = m[1].length === 4 ? m[1] : null; if (!serie) return null;
+  const bol = serie.startsWith('B') || serie.startsWith('EB');
+  return { id: `${serie}-${m[2].padStart(8, '0')}`, descripcion: bol ? 'Boleta de Venta' : 'Factura', 'tipo-documento': bol ? '03' : '01', 'numero-documento': ruc, 'tipo-documento-ruc': '6' };
+}
+// Revisa lo que SUNAT exige antes de gastar un número
+// deno-lint-ignore no-explicit-any
+export function validarGuia(g: any): string | null {
+  if (!MOTIVOS_GRE[g.reason]) return 'Elige el motivo del traslado.';
+  if (!g.customer_name || !DOC_ID[g.customer_doc_type] || !g.customer_doc) return 'Faltan los datos del destinatario (nombre y RUC o DNI).';
+  if (g.customer_doc_type === 'ruc' && !/^(10|15|16|17|20)\d{9}$/.test(g.customer_doc)) return 'El RUC del destinatario no es válido.';
+  if (g.customer_doc_type === 'dni' && !/^\d{8}$/.test(g.customer_doc)) return 'El DNI del destinatario tiene 8 números.';
+  if (!Array.isArray(g.items) || !g.items.length) return 'Agrega al menos un bien a trasladar.';
+  if (!(Number(g.gross_weight) > 0)) return 'Escribe el peso bruto total.';
+  if (!g.origin || !/^\d{6}$/.test(g.origin_ubigeo || '')) return 'Falta el punto de partida con su ubigeo (6 números).';
+  if (!g.destination || !/^\d{6}$/.test(g.destination_ubigeo || '')) return 'Falta el punto de llegada con su ubigeo (6 números).';
+  if (g.transport_mode === 'publico') {
+    if (!/^(10|20)\d{9}$/.test(g.carrier_ruc || '') || !g.carrier) return 'Faltan el RUC y la razón social de la agencia de transporte.';
+  } else if (!g.m1l) {
+    if (!/^[A-Z0-9]{6,8}$/.test(String(g.plate || '').toUpperCase().replace(/[^A-Z0-9]/g, ''))) return 'Escribe la placa del vehículo (6 letras y números, sin guion).';
+    if (!/^\d{8}$/.test(g.driver_doc || '') || !g.driver || !g.driver_lastname) return 'Faltan los datos del conductor: DNI, nombres y apellidos.';
+    if (!/^[A-Z0-9]{9,10}$/.test(String(g.driver_license || '').toUpperCase().replace(/[^A-Z0-9]/g, ''))) return 'La licencia de conducir tiene 9 o 10 letras y números (ej.: Q12345678).';
+  }
+  return null;
+}
+// deno-lint-ignore no-explicit-any
+export function buildGuiaPayload(g: any, billing: any, now = new Date()) {
+  const lima = new Date(now.getTime() - 5 * 3600 * 1000).toISOString();
+  const ruc = String(billing.ruc || ''), pub = g.transport_mode === 'publico', motivo = MOTIVOS_GRE[g.reason] || '01';
+  const tramo: Record<string, unknown> = { id: 1, 'modalidad-traslado': pub ? '01' : '02' };
+  if (pub) {
+    tramo['fecha-entrega'] = g.delivery_date || g.date;
+    // deno-lint-ignore no-explicit-any
+    const t: any = { 'numero-documento': String(g.carrier_ruc), 'tipo-documento': '6', 'razon-social': up(g.carrier) };
+    const mtc = String(g.carrier_mtc || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (mtc && !/^0+$/.test(mtc)) t['registro-mtc'] = mtc.slice(0, 20);
+    tramo.transportista = t;
+  } else {
+    tramo['fecha-inicio'] = g.date;
+    if (!g.m1l) {
+      tramo['placa-vehiculo'] = String(g.plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      tramo.conductores = [{ 'tipo-conductor': 'Principal', 'numero-documento': String(g.driver_doc), 'tipo-documento': '1',
+        nombres: up(g.driver), apellidos: up(g.driver_lastname), 'numero-licencia': String(g.driver_license || '').toUpperCase().replace(/[^A-Z0-9]/g, '') }];
+    }
+  }
+  // deno-lint-ignore no-explicit-any
+  const traslado: any = { id: 'SUNAT_Envio', 'motivo-traslado': motivo, 'descripcion-traslado': motivo === '13' ? up(g.notes || 'OTROS').slice(0, 100) : g.reason };
+  if (!pub && g.m1l) traslado.indicadores = [{ 'indicador-traslado-vehiculo': 'SUNAT_Envio_IndicadorTrasladoVehiculoM1L' }];
+  traslado['peso-bruto'] = r2(Number(g.gross_weight));
+  traslado['unidad-peso-bruto'] = g.weight_unit === 'TNE' ? 'TNE' : 'KGM';
+  if (Number(g.packages) > 0) traslado['numero-bultos'] = Math.round(Number(g.packages));
+  traslado['direccion-partida'] = up(g.origin).slice(0, 200);
+  traslado['ubigeo-partida'] = g.origin_ubigeo;
+  traslado['ruc-partida'] = ruc;
+  traslado['establecimiento-partida'] = billing.establecimiento || '0000';
+  traslado['direccion-llegada'] = up(g.destination).slice(0, 200);
+  traslado['ubigeo-llegada'] = g.destination_ubigeo;
+  if (motivo === '04') { traslado['ruc-llegada'] = ruc; traslado['establecimiento-llegada'] = g.dest_establishment || '0000'; }
+  traslado.tramos = [tramo];
+
+  // deno-lint-ignore no-explicit-any
+  const o: any = {
+    'tipo-comprobante': '09',
+    'serie-correlativo': `${g.series}-${g.number}`,
+    'fecha-emision': lima.slice(0, 10),
+    'hora-emision': lima.slice(11, 19),
+    observaciones: String(g.notes || '').replace(/[\r\n\t]+/g, ' ').slice(0, 250),
+    emisor: { 'numero-documento': ruc, 'tipo-documento': '6', 'razon-social': up(billing.razon_social) },
+    cliente: { 'numero-documento': String(g.customer_doc), 'tipo-documento': DOC_ID[g.customer_doc_type] || '6', 'razon-social': up(g.customer_name) },
+    // deno-lint-ignore no-explicit-any
+    items: (g.items || []).map((it: any, i: number) => ({
+      id: i + 1, cantidad: Number(it.qty) || 1, 'unidad-medida': it.unit && /^[A-Z0-9]{2,3}$/.test(it.unit) ? it.unit : 'NIU',
+      descripcion: up(it.name || 'PRODUCTO').slice(0, 250), 'codigo-producto': String(it.code || `P${i + 1}`).slice(0, 30),
+      'otros-atributos': [{ grupo: 'Concepto', nombre: 'Indicador de bien normalizado', valor: 0 }],
+    })),
+    traslado,
+  };
+  if (!o.observaciones) delete o.observaciones;
+  const rel = parseRelDoc(g.related_doc, ruc);
+  if (rel) o['documentos-relacionados'] = [rel];
+  return o;
+}
+// deno-lint-ignore no-explicit-any
+async function emitirGuia(db: any, id: number, reintentar: boolean, base: string, s3: boolean) {
+  if (!id) return json({ ok: false, message: 'Falta guide_id' }, 400);
+  const { data: g } = await db.from('dispatch_guides').select('*').eq('id', id).maybeSingle();
+  if (!g) return json({ ok: false, message: 'Guía no encontrada' }, 404);
+  if (g.status === 'emitida') return json({ ok: true, guide: g });
+  if (g.status === 'anulada') return json({ ok: false, code: 'error', message: 'Esta guía está anulada.' });
+  const { data: st } = await db.from('settings').select('value').eq('key', 'billing').maybeSingle();
+  const billing = st?.value || {};
+  const series = g.series || billing.serie_guia;
+  if (!series || !/^T[A-Z0-9]{3}$/.test(series)) {
+    const msg = 'Falta la serie de guías electrónicas (ej.: T002). Se pone en Facturación → Datos de la empresa cuando Factus la confirme.';
+    await db.from('dispatch_guides').update({ message: msg }).eq('id', g.id);
+    return json({ ok: false, code: 'en_espera', message: msg });
+  }
+  const err = validarGuia(g);
+  if (err) return json({ ok: false, code: 'datos', message: err });
+  if (base === '/' && !s3) return json({ ok: false, code: 'sin_api', message: 'La facturación se activará cuando el agente Factus esté conectado.' });
+  let number = g.number;
+  if (!number) {
+    const { data: n, error } = await db.rpc('next_invoice_number', { p_series: series });
+    if (error || !n) return json({ ok: false, code: 'error', message: 'No se pudo asignar el número de la guía.' }, 500);
+    number = String(n).padStart(8, '0');
+    await db.from('dispatch_guides').update({ series, number }).eq('id', g.id);
+  }
+  const doc = buildGuiaPayload({ ...g, series, number }, billing);
+  const prev = g.pse_response && typeof g.pse_response === 'object' ? g.pse_response : {};
+  if (s3) {
+    if (prev.s3_file && !reintentar) return json({ ok: false, code: 'enviado', message: `Ya se envió (${prev.s3_file}). Espera la confirmación de Factus antes de reintentar.` });
+    const attempt = prev.s3_file ? Number(prev.attempt || 1) + 1 : 1;
+    const file = `${billing.ruc}-09-${series}-${number}${attempt > 1 ? `-r${attempt}` : ''}.yaml`;
+    try {
+      const aws = new AwsClient({ accessKeyId: Deno.env.get('AWS_ACCESS_KEY_ID')!, secretAccessKey: Deno.env.get('AWS_SECRET_ACCESS_KEY')!, region: Deno.env.get('FACTUS_S3_REGION') || 'us-east-1', service: 's3' });
+      const bucket = Deno.env.get('FACTUS_S3_BUCKET')!, region = Deno.env.get('FACTUS_S3_REGION') || 'us-east-1';
+      const res = await aws.fetch(`https://${bucket}.s3.${region}.amazonaws.com/inbox/${encodeURIComponent(file)}`, { method: 'PUT', body: latin1(toFactusYaml(doc)), headers: { 'Content-Type': 'application/x-yaml; charset=iso-8859-1' } });
+      if (!res.ok) { await db.from('dispatch_guides').update({ status: 'rechazada', message: `No se pudo dejar el archivo (${res.status}).` }).eq('id', g.id); return json({ ok: false, code: 'error', message: `El servidor de facturación no aceptó el archivo (${res.status}).` }, 502); }
+      const { data: saved } = await db.from('dispatch_guides').update({ status: 'pendiente', message: `Enviada a Factus (${file}). Se confirma en unos minutos.`, pse_response: { ...prev, s3_file: file, attempt, sent_at: new Date().toISOString() } }).eq('id', g.id).select().single();
+      return json({ ok: false, code: 'enviado', message: 'Guía enviada. Factus la emite en 1 a 5 minutos.', guide: saved });
+    } catch (e) {
+      await db.from('dispatch_guides').update({ status: 'rechazada', message: String(e).slice(0, 300) }).eq('id', g.id);
+      return json({ ok: false, code: 'error', message: 'No se pudo conectar con el servidor de facturación.' }, 502);
+    }
+  }
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8' };
+    const token = Deno.env.get('FACTUS_TOKEN'); if (token) headers.Authorization = `Bearer ${token}`;
+    const cfId = Deno.env.get('CF_ACCESS_CLIENT_ID'), cfSecret = Deno.env.get('CF_ACCESS_CLIENT_SECRET');
+    if (cfId && cfSecret) { headers['CF-Access-Client-Id'] = cfId; headers['CF-Access-Client-Secret'] = cfSecret; }
+    const res = await fetch(base + 'comprobantes/generar', { method: 'POST', headers, body: JSON.stringify({ Comprobante: doc }), signal: AbortSignal.timeout(30000) });
+    const resp = await res.json().catch(() => ({}));
+    const r = readFactusResponse(resp);
+    if (!res.ok || !r.ok) {
+      await db.from('dispatch_guides').update({ status: 'rechazada', message: r.message || `Error ${res.status}`, pse_response: resp }).eq('id', g.id);
+      return json({ ok: false, code: 'rechazado', message: r.message || `El agente respondió con error ${res.status}` });
+    }
+    const { data: saved } = await db.from('dispatch_guides').update({
+      status: 'emitida', message: 'Firmada y enviada a SUNAT por Factus' + (r.hash ? ` (hash ${r.hash})` : ''),
+      pdf_url: r.pdf ? r.pdf.replace(/^https?:\/\/localhost:\d+\/v1\.0\.0\//, base) : null, pse_response: resp, issued_at: new Date().toISOString(),
+    }).eq('id', g.id).select().single();
+    return json({ ok: true, guide: saved });
+  } catch (e) {
+    await db.from('dispatch_guides').update({ status: 'rechazada', message: String(e).slice(0, 300) }).eq('id', g.id);
+    return json({ ok: false, code: 'error', message: 'No se pudo conectar con el agente de facturación.' }, 502);
   }
 }
 

@@ -187,6 +187,8 @@ document.body.insertAdjacentHTML('beforeend', `
             <label class="af span2">Dirección fiscal<input class="a-in" id="cDir" placeholder="Av. …, Lima"></label>
             <label class="af">Serie de boletas<input class="a-in" id="cSb" maxlength="4" placeholder="B002"></label>
             <label class="af">Serie de facturas<input class="a-in" id="cSf" maxlength="4" placeholder="F002"></label>
+            <label class="af">Serie de guías de remisión<input class="a-in" id="cSg" maxlength="4" placeholder="Ej.: T002"><small>La que confirme Factus. Vacía = las guías no se envían a SUNAT.</small></label>
+            <span></span>
             <label class="af">IGV de tus productos<select class="a-in" id="cIgv"><option value="gravado">Con IGV (18 %) incluido en el precio</option><option value="exonerado">Exonerado de IGV</option></select></label>
             <label class="af">Modo<select class="a-in" id="cAmb"><option value="pruebas">Pruebas (no se envía a SUNAT)</option><option value="produccion">Real (se envía a SUNAT)</option></select></label>
           </div>
@@ -798,7 +800,7 @@ function renderBilling(){
     ? `<span class="dot"></span><div><h3>Facturación conectada</h3><p>Las boletas y facturas se envían a SUNAT a través de Factus.${filled ? '' : ' <b>Completa abajo los datos de tu empresa.</b>'}</p></div>`
     : `<span class="dot"></span><div><h3>Falta conectar el equipo de facturación</h3><p>Factus ya aprobó las boletas de prueba. Solo falta instalar el programa de facturación en el equipo donde se emitirán (tu laptop o un servidor). Mientras tanto puedes preparar boletas: quedan como <b>pendientes</b> y se emiten con un toque cuando quede conectado.</p></div>`;
   $('#cRuc').value = billing.ruc || ''; $('#cRs').value = billing.razon_social || ''; $('#cDir').value = billing.direccion || '';
-  $('#cSb').value = billing.serie_boleta || 'B002'; $('#cSf').value = billing.serie_factura || 'F002';
+  $('#cSb').value = billing.serie_boleta || 'B002'; $('#cSf').value = billing.serie_factura || 'F002'; $('#cSg').value = billing.serie_guia || '';
   $('#cIgv').value = billing.igv_type || 'gravado'; $('#cAmb').value = billing.ambiente || 'pruebas';
   const box = $('#bList');
   if (!aInvoices.length){ $('#bFil').innerHTML = ''; box.innerHTML = '<p class="aempty">Todavía no hay comprobantes. Toca <b>“Nueva boleta”</b> o emítelos desde <b>Pedidos</b> o <b>Cotizaciones</b>.</p>'; return; }
@@ -831,8 +833,10 @@ $('#bCfg').addEventListener('submit', async e => {
   e.preventDefault();
   const ruc = $('#cRuc').value.trim(), sb_ = $('#cSb').value.trim().toUpperCase(), sf = $('#cSf').value.trim().toUpperCase();
   if (ruc && !/^(10|20)\d{9}$/.test(ruc)){ $('#cMsg').textContent = 'El RUC tiene 11 números y empieza con 10 o 20.'; return; }
+  const sg = $('#cSg').value.trim().toUpperCase();
+  if (sg && !/^T[A-Z0-9]{3}$/.test(sg)){ $('#cMsg').textContent = 'La serie de guías tiene 4 caracteres y empieza con T (ej. T002).'; return; }
   if (!/^B[A-Z0-9]{3}$/.test(sb_) || !/^F[A-Z0-9]{3}$/.test(sf)){ $('#cMsg').textContent = 'Las series tienen 4 caracteres: boletas empiezan con B (ej. B002) y facturas con F (ej. F002).'; return; }
-  const val = { ...billing, ruc, razon_social: $('#cRs').value.trim(), direccion: $('#cDir').value.trim(), serie_boleta: sb_, serie_factura: sf, igv_type: $('#cIgv').value, ambiente: $('#cAmb').value };
+  const val = { ...billing, ruc, razon_social: $('#cRs').value.trim(), direccion: $('#cDir').value.trim(), serie_boleta: sb_, serie_factura: sf, serie_guia: sg || null, igv_type: $('#cIgv').value, ambiente: $('#cAmb').value };
   try {
     await sb('/rest/v1/settings?on_conflict=key', { method:'POST', auth:true, prefer:'resolution=merge-duplicates,return=minimal', body:{ key:'billing', value: val } });
     billing = val; $('#cMsg').textContent = ''; aMsg('Datos de la empresa guardados.');

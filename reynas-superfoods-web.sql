@@ -767,3 +767,18 @@ create policy stock_moves_staff_insert on public.stock_moves for insert to authe
 -- 24. Vendedor solo con Inventario y Cotizaciones (pedido de Reyna 15/12): ya no usa la Caja
 drop policy if exists cash_moves_staff on public.cash_moves;
 drop policy if exists cash_sessions_staff on public.cash_sessions;
+
+-- 25. Guía de remisión electrónica (GRE remitente, tipo 09) con Factus
+alter table public.dispatch_guides
+  add column if not exists series text check (series is null or series ~ '^T[A-Z0-9]{3}$'),
+  add column if not exists number text, add column if not exists message text, add column if not exists pse_response jsonb,
+  add column if not exists issued_at timestamptz, add column if not exists pdf_url text,
+  add column if not exists driver_lastname text check (driver_lastname is null or char_length(driver_lastname) <= 120),
+  add column if not exists packages numeric check (packages is null or packages >= 0),
+  add column if not exists m1l boolean not null default false,
+  add column if not exists dest_establishment text check (dest_establishment is null or dest_establishment ~ '^[0-9]{4}$');
+create unique index if not exists dispatch_guides_series_number on public.dispatch_guides (series, number) where number is not null;
+alter table public.dispatch_guides drop constraint if exists dispatch_guides_status_check;
+alter table public.dispatch_guides add constraint dispatch_guides_status_check check (status = any (array['borrador','pendiente','emitida','rechazada','anulada']));
+alter table public.branches add column if not exists sunat_code text check (sunat_code is null or sunat_code ~ '^[0-9]{4}$');
+-- next_invoice_number acepta series ^[BFT][A-Z0-9]{3}$
