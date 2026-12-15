@@ -80,9 +80,15 @@ Deno.serve(async (req) => {
     return json({ ok: false, code: 'sin_api', message: 'La facturación se activará cuando el agente Factus esté conectado.' });
   }
 
-  // 2b) Detracción y crédito: se guardan completos, pero no se envían hasta confirmar el formato con Factus
-  if (inv.extra?.detraccion?.on || inv.extra?.pago?.tipo === 'credito') {
-    const msg = 'Guardado con todos sus datos. La detracción y el crédito se emitirán cuando Factus confirme su formato.';
+  // 2b) Detracción, crédito y nota de crédito: Factus confirmó que los acepta (15/12/2026). Se guardan completos
+  //     y se envían en cuanto lleguen sus ejemplos de formato (FORMATOS_LISTOS se activa al adaptarlos).
+  const FORMATOS_LISTOS = { detraccion: false, credito: false, nota_credito: false };
+  const espera = (inv.extra?.detraccion?.on && !FORMATOS_LISTOS.detraccion) || (inv.extra?.pago?.tipo === 'credito' && !FORMATOS_LISTOS.credito)
+    || (inv.doc_type === 'nota_credito' && !FORMATOS_LISTOS.nota_credito);
+  if (espera) {
+    const msg = inv.doc_type === 'nota_credito'
+      ? 'Nota de crédito guardada con todos sus datos. Se emitirá en cuanto Factus envíe el ejemplo de su formato.'
+      : 'Guardado con todos sus datos. La detracción y el crédito se emitirán en cuanto Factus envíe el ejemplo de su formato.';
     await db.from('invoices').update({ message: msg }).eq('id', inv.id);
     return json({ ok: false, code: 'en_espera', message: msg });
   }

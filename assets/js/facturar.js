@@ -295,4 +295,68 @@ async function emit(){
   } catch (ex) { err('No se pudo guardar. ' + friendly(ex)); }
   finally { btn.disabled = false; }
 }
+
+/* ---------- NOTA DE CRÉDITO (igual que SUNAT: documento que modifica, motivo, sustento, ítems) ---------- */
+// Catálogo 09 de SUNAT
+const MOTIVOS_NC = [['01','Anulación de la operación',true],['02','Anulación por error en el RUC',true],['03','Corrección por error en la descripción',false],
+  ['04','Descuento global',false],['05','Descuento por ítem',false],['06','Devolución total',true],['07','Devolución por ítem',false],['09','Disminución en el valor',false],['10','Otros conceptos',false]];
+admin.insertAdjacentHTML('beforeend', `<div class="drawer-a" id="ncWiz" hidden><div class="scrim-a" data-ncclose></div>
+  <form class="panel-a wide f-panel" id="ncForm" novalidate>
+    <div class="panel-h"><h2 id="ncTitle">Nota de crédito</h2><button class="x-a" type="button" data-ncclose aria-label="Cerrar">${ico('x')}</button></div>
+    <div class="panel-b" id="ncBody"></div>
+    <div class="panel-f"><span class="a-err" id="ncErr" role="alert"></span><button class="btn ghost" type="button" data-ncclose>Cancelar</button><button class="btn pri" type="submit" id="ncOk">Emitir nota de crédito</button></div>
+  </form></div>`);
+const NW = $('#ncWiz'), nb = $('#ncBody'), nerr = t => { $('#ncErr').textContent = t || ''; return false; };
+NW.querySelectorAll('[data-ncclose]').forEach(b => b.addEventListener('click', () => { NW.hidden = true; }));
+NW.addEventListener('keydown', e => { if (e.key === 'Escape'){ e.stopPropagation(); NW.hidden = true; } });
+let NC = null;
+// ítems de la factura original con su valor unitario sin IGV (si no lo guardó, se calcula del precio final)
+const baseItems = inv => (inv.items || []).map(i => { const g = (i.igv || inv.igv_type || 'gravado') === 'gravado' && inv.igv_type !== 'exonerado';
+  return { pid: i.pid || '', name: i.name, qty: n2(i.qty) || 1, unit: i.unit || 'NIU', kind: i.kind || 'bien', igv: i.igv || (inv.igv_type === 'exonerado' ? 'exonerado' : 'gravado'), value: i.value != null ? r2(i.value) : r2(g ? n2(i.price) / 1.18 : n2(i.price)), on: true }; });
+window.openNC = function(inv){
+  NC = { inv, motivo: '01', sustento: '', items: baseItems(inv) };
+  $('#ncTitle').textContent = `Nota de crédito · ${inv.series}-${inv.number}`; nerr(''); NW.hidden = false; drawNC();
+};
+const ncCalc = () => { const its = NC.items.filter(i => i.on).map(i => { const vv = r2(i.qty * i.value), t = i.igv === 'gravado' ? r2(vv * 0.18) : 0; return { ...i, vv, igvAmt: t, total: r2(vv + t) }; });
+  const igv = r2(its.reduce((t, i) => t + i.igvAmt, 0)), sub = r2(its.reduce((t, i) => t + i.vv, 0)); return { its, igv, sub, total: r2(sub + igv) }; };
+function drawNC(){
+  const inv = NC.inv, full = (MOTIVOS_NC.find(m => m[0] === NC.motivo) || [])[2], c = ncCalc(), s = inv.currency === 'USD' ? 'US$' : 'S/';
+  nb.innerHTML = `<div class="f-card"><h4>Documento que modifica</h4><div class="f-pkv"><span>${inv.doc_type === 'factura' ? 'Factura' : 'Boleta'}</span><b>${esc(inv.series)}-${esc(inv.number)}</b>
+      <span>Fecha</span><b>${fmtDate.format(new Date(inv.issued_at || inv.created_at))}</b><span>Cliente</span><b>${esc(inv.customer_name || 'Clientes varios')}${inv.customer_doc ? ' · ' + esc(inv.customer_doc) : ''}</b><span>Total</span><b>${s} ${n2(inv.total).toFixed(2)}</b></div></div>
+    <div class="grid2"><label class="af span2">Tipo de nota de crédito (motivo)<select class="a-in" name="ncm">${MOTIVOS_NC.map(([k, t]) => `<option value="${k}"${NC.motivo === k ? ' selected' : ''}>${k} – ${t}</option>`).join('')}</select></label>
+      <label class="af span2">Sustento (por qué se emite)<textarea class="a-in" name="ncs" rows="2" maxlength="250" placeholder="Ej.: El cliente devolvió 2 kg de harina de lúcuma por empaque dañado">${esc(NC.sustento)}</textarea></label></div>
+    <h3 class="sub">Ítems ${full ? '<small class="f-note">Con este motivo va la factura completa.</small>' : '<small class="f-note">Desmarca lo que no va y ajusta cantidad o valor.</small>'}</h3>
+    <div class="f-items"><div class="f-ir f-ih f-nc"><span></span><span>Cant.</span><span>Descripción</span><span>Valor unit.</span><span>IGV</span><span>Importe</span></div>
+    ${NC.items.map((i, k) => `<div class="f-ir f-nc${i.on ? '' : ' off'}"><span><input type="checkbox" data-ncon="${k}"${i.on ? ' checked' : ''}${full ? ' disabled' : ''} aria-label="Incluir ${esc(i.name)}"></span>
+      <span><input class="a-in" data-ncq="${k}" inputmode="decimal" value="${i.qty}"${full ? ' disabled' : ''} aria-label="Cantidad"></span><span><b>${esc(i.name)}</b><small>${uName(i.unit)}</small></span>
+      <span><input class="a-in" data-ncv="${k}" inputmode="decimal" value="${i.value.toFixed(2)}"${full ? ' disabled' : ''} aria-label="Valor unitario"></span><span>${AFECT[i.igv]}</span><span>${s} ${r2((i.igv === 'gravado' ? 1.18 : 1) * i.qty * i.value).toFixed(2)}</span></div>`).join('')}</div>
+    <div class="f-tot"><div><span>Valor de venta</span><b>${s} ${c.sub.toFixed(2)}</b></div><div><span>IGV (18 %)</span><b>${s} ${c.igv.toFixed(2)}</b></div><div class="big"><span>Total de la nota</span><b>${s} ${c.total.toFixed(2)}</b></div></div>
+    <p class="hint">${['01','02','06','07'].includes(NC.motivo) ? 'Cuando SUNAT la acepte, los productos de tu inventario vuelven al stock.' : 'Este motivo no mueve el stock.'}</p>`;
+  nb.querySelector('[name=ncm]').addEventListener('change', e => { NC.motivo = e.target.value; if ((MOTIVOS_NC.find(m => m[0] === NC.motivo) || [])[2]) NC.items = baseItems(NC.inv); drawNC(); });
+  nb.querySelector('[name=ncs]').addEventListener('input', e => { NC.sustento = e.target.value; });
+  nb.querySelectorAll('[data-ncon]').forEach(x => x.addEventListener('change', () => { NC.items[+x.dataset.ncon].on = x.checked; drawNC(); }));
+  nb.querySelectorAll('[data-ncq],[data-ncv]').forEach(x => x.addEventListener('change', () => { const k = +(x.dataset.ncq ?? x.dataset.ncv), o = baseItems(NC.inv)[k];
+    if (x.dataset.ncq != null) NC.items[k].qty = Math.min(n2(x.value), o.qty); else NC.items[k].value = Math.min(n2(x.value), o.value); drawNC(); }));
+}
+$('#ncForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const c = ncCalc(), inv = NC.inv;
+  if (!NC.sustento.trim() || NC.sustento.trim().length < 5) return nerr('Escribe el sustento (el motivo en tus palabras).');
+  if (!c.its.length || !(c.total > 0)) return nerr('La nota necesita al menos un ítem con valor.');
+  if (c.total > n2(inv.total) + 0.01) return nerr('La nota no puede ser mayor que el comprobante original.');
+  const kinds = [...new Set(c.its.map(i => i.igv))], btn = $('#ncOk'); btn.disabled = true; nerr('Guardando…');
+  try {
+    const [nc] = await sb('/rest/v1/invoices', { method:'POST', auth:true, prefer:'return=representation', body:{
+      doc_type: 'nota_credito', customer_doc_type: inv.customer_doc_type, customer_doc: inv.customer_doc, customer_name: inv.customer_name, customer_address: inv.customer_address,
+      items: c.its.map(i => ({ ...(i.pid ? { pid: i.pid } : {}), name: i.name, qty: i.qty, unit: i.unit, kind: i.kind, igv: i.igv, value: i.value, price: r2(i.total / i.qty) })),
+      igv_type: kinds.length > 1 ? 'mixto' : kinds[0], subtotal: c.sub, igv: c.igv, total: c.total, currency: inv.currency || 'PEN',
+      extra: { motivo: NC.motivo, motivo_txt: (MOTIVOS_NC.find(m => m[0] === NC.motivo) || [, ''])[1], sustento: NC.sustento.trim(),
+        ref: { id: inv.id, tipo: inv.doc_type === 'factura' ? '01' : '03', serie: inv.series, numero: inv.number, fecha: (inv.issued_at || inv.created_at) } } } });
+    if (typeof aInvoices !== 'undefined') aInvoices.unshift(nc);
+    NW.hidden = true; nerr('');
+    await sendInvoice(nc);
+    if (typeof renderBilling === 'function') renderBilling();
+  } catch (ex) { nerr('No se pudo guardar. ' + friendly(ex)); }
+  finally { btn.disabled = false; }
+});
 })();

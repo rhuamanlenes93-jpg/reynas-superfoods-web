@@ -739,3 +739,11 @@ revoke all on public.quote_settings from anon;
 alter table public.invoices drop constraint if exists invoices_igv_type_check;
 alter table public.invoices add constraint invoices_igv_type_check check (igv_type in ('gravado','exonerado','inafecto','mixto'));
 alter table public.invoices add column if not exists extra jsonb not null default '{}'::jsonb; -- pago (contado/crédito, cuotas), detracción, observaciones, doc. relacionado
+
+-- 22. Nota de crédito (aplicado 15/12/2026)
+alter table public.invoices drop constraint if exists invoices_doc_type_check;
+alter table public.invoices add constraint invoices_doc_type_check check (doc_type in ('boleta','factura','nota_credito'));
+alter table public.stock_moves drop constraint if exists stock_moves_kind_check;
+alter table public.stock_moves add constraint stock_moves_kind_check check (kind in ('entrada','salida','ajuste','venta','compra','devolucion'));
+-- private.invoice_stock_out(): la venta baja el stock; la nota de crédito por anulación o devolución (motivos 01, 02, 06, 07) lo devuelve.
+-- Índices de claves foráneas de Gestión (cash_moves, cash_sessions, purchases, quotes, staff).

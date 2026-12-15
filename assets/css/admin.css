@@ -584,3 +584,10 @@ select.a-in{padding-right:34px}
   .f-pkv{grid-template-columns:1fr}
   .f-cuotas>div{grid-template-columns:60px 1fr 36px}.f-cuotas [type=date]{grid-column:2}
 }
+/* nota de crédito */
+.tr.is-nc{background:#FFF9F6}
+.f-ir.f-nc{grid-template-columns:32px 74px minmax(0,1fr) 96px 82px 96px}
+.f-ir.f-nc input.a-in{height:36px;padding:0 8px;font-size:13.5px}
+.f-ir.f-nc.off{opacity:.5}
+.f-note{font-weight:400;color:var(--muted);font-size:12.5px;margin-left:6px}
+@media (max-width:860px){.f-ir.f-nc{grid-template-columns:28px 64px minmax(0,1fr) 84px}.f-ir.f-nc>span:nth-child(5),.f-ir.f-nc>span:nth-child(6){display:none}}

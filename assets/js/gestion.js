@@ -382,7 +382,7 @@ async function renderInv(){
     }
     if (e.target.closest('[data-ghist]')){
       drawer('Historial de movimientos', `<div class="g-prod-h"><b>${esc(p.name)}</b><span>Stock actual: <b>${qty(p.stock)}</b></span></div><div data-gh><p class="aempty">Cargando…</p></div>`, null);
-      const KL = { entrada:'Entrada', salida:'Salida', ajuste:'Ajuste', venta:'Venta', compra:'Compra' };
+      const KL = { entrada:'Entrada', salida:'Salida', ajuste:'Ajuste', venta:'Venta', compra:'Compra', devolucion:'Devolución (nota de crédito)' };
       try {
         const ms = await T('stock_moves', `select=*&product_id=eq.${p.id}&order=created_at.desc&limit=200`);
         $('#gBody').querySelector('[data-gh]').innerHTML = ms.length ? `<div class="g-hist">${ms.map(m => `<div><span class="g-q ${m.qty > 0 ? 'up' : 'down'}">${m.qty > 0 ? '+' : ''}${qty(m.qty)}</span><span><b>${KL[m.kind] || m.kind}</b>${m.ref ? ' · ' + esc(m.ref) : ''}<small>${esc(m.note || '')}</small></span><span class="g-when">${fDT(m.created_at)}</span></div>`).join('')}</div>` : '<p class="aempty">Todavía no hay movimientos de este producto.</p>';
@@ -856,10 +856,10 @@ async function renderRep(){
   const keys = [...Array(6)].map((_, i) => { const d = new Date(now + '-15T12:00:00'); d.setMonth(d.getMonth() - (5 - i)); return d.toISOString().slice(0, 7); });
   let mon = now;
   const pen = x => (x.currency || 'PEN') === 'PEN';
-  const sumBy = (list, dk, vk, k) => list.filter(x => pen(x) && monthKey(x[dk]) === k).reduce((t, x) => t + Number(x[vk]), 0);
+  const sumBy = (list, dk, vk, k) => list.filter(x => pen(x) && monthKey(x[dk]) === k).reduce((t, x) => t + (x.doc_type === 'nota_credito' ? -1 : 1) * Number(x[vk]), 0);
   const draw = () => {
     const sales = k => sumBy(inv, 'created_at', 'total', k), outs = k => sumBy(pur, 'created_at', 'total', k) + sumBy(exp, 'date', 'amount', k);
-    const mInv = inv.filter(x => monthKey(x.created_at) === mon), mQuo = quo.filter(x => monthKey(x.created_at) === mon);
+    const mInv = inv.filter(x => monthKey(x.created_at) === mon && x.doc_type !== 'nota_credito'), mQuo = quo.filter(x => monthKey(x.created_at) === mon);
     const s = sales(mon), o = outs(mon), n = mInv.length, usd = mInv.filter(x => !pen(x)).reduce((t, x) => t + Number(x.total), 0);
     const won = mQuo.filter(x => ['aceptada','facturada'].includes(x.status)).length, sent = mQuo.filter(x => x.status !== 'anulada').length;
     const prev = (() => { const d = new Date(mon + '-15T12:00:00'); d.setMonth(d.getMonth() - 1); return d.toISOString().slice(0, 7); })(), sp = sales(prev);

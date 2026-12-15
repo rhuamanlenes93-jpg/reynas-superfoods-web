@@ -261,6 +261,7 @@ const admin = $('#admin'), aLogin = $('#aLogin'), aApp = $('#aApp'), aForm = $('
 const aList = $('#aList'), aQ = $('#aQ');
 let editing = null, formImg = '', aProducts = [], aOrders = [], aInvoices = [], billing = {}, apiReady = null;
 let empresa = {}, aComplaints = null;
+const DOC_LAB = { boleta:'Boleta', factura:'Factura', nota_credito:'Nota de crédito' };
 let bMonth = 'todos', bKind = 'todos', bQ = '';
 let view = 'home', catSel = 'Todas', ordSel = 'todos', txtSel = null, aCart = [], dRange = 30;
 const aById = id => aProducts.find(p => p.id === id);
@@ -806,11 +807,11 @@ function renderBilling(){
   if (bMonth !== 'todos' && !months.includes(bMonth)) bMonth = 'todos';
   const mName = k => new Intl.DateTimeFormat('es-PE', { month:'long', year:'numeric' }).format(new Date(k + '-15T12:00:00'));
   const list = aInvoices.filter(i => (bMonth === 'todos' || mk(i) === bMonth) && (bKind === 'todos' || i.doc_type === bKind) && (!bQ || (`${i.series || ''}-${i.number || ''} ${i.customer_name || ''} ${i.customer_doc || ''}`).toLowerCase().includes(bQ)));
-  const ok = list.filter(i => i.status === 'aceptado'), sum = c => ok.filter(i => (i.currency || 'PEN') === c).reduce((s, i) => s + Number(i.total), 0);
+  const ok = list.filter(i => i.status === 'aceptado'), sum = c => ok.filter(i => (i.currency || 'PEN') === c).reduce((s, i) => s + (i.doc_type === 'nota_credito' ? -1 : 1) * Number(i.total), 0);
   if (!$('#bFil').dataset.ready){
     $('#bFil').dataset.ready = '1';
     $('#bFil').innerHTML = `<div class="b-fil-row"><label class="srch">${ico('search')}<input type="search" id="bQ" placeholder="Buscar por número, cliente o documento…" aria-label="Buscar comprobantes"></label>
-      <select class="a-in" id="bMon" aria-label="Mes"></select><select class="a-in" id="bKind" aria-label="Tipo"><option value="todos">Boletas y facturas</option><option value="boleta">Solo boletas</option><option value="factura">Solo facturas</option></select></div><p class="b-sum" id="bSum"></p>`;
+      <select class="a-in" id="bMon" aria-label="Mes"></select><select class="a-in" id="bKind" aria-label="Tipo"><option value="todos">Boletas y facturas</option><option value="boleta">Solo boletas</option><option value="factura">Solo facturas</option><option value="nota_credito">Notas de crédito</option></select></div><p class="b-sum" id="bSum"></p>`;
     $('#bQ').addEventListener('input', e => { bQ = e.target.value.trim().toLowerCase(); renderBilling(); });
     $('#bMon').addEventListener('change', e => { bMonth = e.target.value; renderBilling(); });
     $('#bKind').addEventListener('change', e => { bKind = e.target.value; renderBilling(); });
@@ -820,8 +821,10 @@ function renderBilling(){
   if (!list.length){ box.innerHTML = '<p class="aempty">No hay comprobantes con ese filtro.</p>'; return; }
   box.innerHTML = `<div class="tbl"><div class="tr th"><span>Fecha</span><span>Comprobante</span><span>Cliente</span><span>Total</span><span>Estado</span><span></span></div>${list.map(i => {
     const [lab, col] = INV_ST[i.status] || [i.status, 'grey'];
-    const num = i.number ? `${i.series}-${i.number}` : (i.doc_type === 'factura' ? 'Factura' : 'Boleta') + ' (sin número)';
-    return `<div class="tr" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${i.doc_type === 'factura' ? 'Factura' : 'Boleta'}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${i.currency === 'USD' ? 'US$ ' + Number(i.total).toFixed(2) : money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span></span><span class="aacts">${pdfBtn(i)}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button><button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>` : ''}</span></div>`;
+    const isNc = i.doc_type === 'nota_credito', ref = i.extra?.ref;
+    const num = i.number ? `${i.series}-${i.number}` : DOC_LAB[i.doc_type] + ' (sin número)';
+    const hasNc = !isNc && aInvoices.some(x => x.doc_type === 'nota_credito' && x.extra?.ref?.id === i.id && x.status !== 'anulado');
+    return `<div class="tr${isNc ? ' is-nc' : ''}" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${DOC_LAB[i.doc_type]}${isNc && ref ? ' de ' + esc(ref.serie + '-' + ref.numero) : ''}${hasNc ? ' · con nota de crédito' : ''}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${isNc ? '− ' : ''}${i.currency === 'USD' ? 'US$ ' + Number(i.total).toFixed(2) : money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span></span><span class="aacts">${pdfBtn(i)}${!isNc && i.status === 'aceptado' && aRole !== 'staff' ? '<button class="btn ghost sm" type="button" data-iact="nc">Nota de crédito</button>' : ''}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button><button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>` : ''}</span></div>`;
   }).join('')}</div>`;
 }
 $('#bCfg').addEventListener('submit', async e => {
@@ -839,6 +842,7 @@ $('#bList').addEventListener('click', async e => {
   const b = e.target.closest('[data-iact]'); if (!b) return;
   const inv = aInvoices.find(i => String(i.id) === b.closest('[data-inv]').dataset.inv); if (!inv) return;
   if (b.dataset.iact === 'send') return sendInvoice(inv);
+  if (b.dataset.iact === 'nc') return typeof openNC === 'function' ? openNC(inv) : null;
   if (b.dataset.iact === 'del' && confirm('¿Borrar este borrador de comprobante?')){
     try { await sb(`/rest/v1/invoices?id=eq.${inv.id}`, { method:'DELETE', auth:true }); aInvoices = aInvoices.filter(i => i !== inv); renderBilling(); renderOrders(); }
     catch (err) { aMsg('No se pudo borrar. ' + friendly(err), 'err'); }
@@ -944,7 +948,7 @@ async function sendInvoice(inv){
     if (r.ok){
       Object.assign(inv, r.invoice || {});
       const o = aOrders.find(x => x.id === inv.order_id); if (o) Object.assign(o, { status:'facturado', invoice_series: inv.series, invoice_number: inv.number, invoice_pdf_url: inv.pdf_url });
-      aMsg(`Listo: ${inv.doc_type === 'factura' ? 'factura' : 'boleta'} ${inv.series}-${inv.number} emitida.`);
+      aMsg(`Listo: ${DOC_LAB[inv.doc_type].toLowerCase()} ${inv.series}-${inv.number} emitida.`);
     } else if (r.code === 'en_espera'){
       aMsg(r.message, 'warn');
     } else if (r.code === 'sin_api'){
