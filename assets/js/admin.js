@@ -964,3 +964,27 @@ async function sendInvoice(inv){
   } catch (ex) { aMsg('No se pudo conectar con el facturador. ' + friendly(ex), 'err'); }
   renderBilling(); renderOrders(); renderHome();
 }
+
+/* ---------- Aviso de versión nueva ----------
+   Si el panel quedó abierto (horas o días) y se sube una mejora, se avisa para recargar.
+   No se recarga solo para no perder lo que se esté escribiendo. */
+(() => {
+  const mine = String(window.REYNAS?.version || '');
+  let shown = false;
+  const check = async () => {
+    if (shown || document.hidden || !mine) return;
+    try {
+      const t = await (await fetch('/assets/js/config.js?chk=' + Date.now(), { cache: 'no-store' })).text();
+      const v = (t.match(/version:\s*'([^']+)'/) || [])[1];
+      if (v && v !== mine){
+        shown = true;
+        const b = document.createElement('div'); b.className = 'upd-bar'; b.setAttribute('role', 'status');
+        b.innerHTML = '<span>Hay una versión nueva del panel con mejoras.</span><button type="button" class="btn pri sm">Actualizar ahora</button>';
+        b.querySelector('button').addEventListener('click', () => location.reload());
+        document.body.appendChild(b);
+      }
+    } catch {}
+  };
+  setInterval(check, 5 * 60 * 1000);
+  document.addEventListener('visibilitychange', check);
+})();
