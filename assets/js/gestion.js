@@ -114,6 +114,7 @@ function wireDocLookup({ typeOf, numEl, nameEl, addrEl, stEl, onFill }){
   if (numEl.value) setTimeout(() => { if (!nameEl.value) run(); else last = numEl.value.replace(/\D/g, ''); }, 0);
 }
 window.rsfDoc = { lookup: lookupDoc, wire: wireDocLookup };
+window.rsfPrint = { quote: r => printQuote(r), guide: r => printGuide(r) };
 window.rsfProds = { load: loadProds, list: () => PRODS, dn, sp, find: findProds, attach: attachSuggest };
 
 /* ---------- panel lateral (formulario) compartido ---------- */
@@ -535,42 +536,70 @@ const accountsText = a => (a || []).map(x => [x.bank, x.type, x.number, x.note].
 // subtotal (sin IGV) − descuento = base; IGV 18 % opcional sobre la base
 const quoteTotals = (sub, disc, igvOn) => { const base = Math.max(0, Math.round((sub - disc) * 100) / 100); const igv = igvOn ? Math.round(base * 18) / 100 : 0; return { subtotal: Math.round(sub * 100) / 100, discount: disc, igv, total: Math.round((base + igv) * 100) / 100 }; };
 
+/* Diseño de los documentos impresos (cotización y guía): tonos pastel, igual que el modelo de factura aprobado */
+const DOC_CSS = `:root{--a:#8A5A2B;--b:#C9A27A;--soft:#F8E6CF;--ink:#2a2520;--mut:#5f574e;--line:#E3C9A6;--name:#2F6B2F}
+  *{box-sizing:border-box}body{font:12px/1.4 Arial,Helvetica,sans-serif;color:var(--ink);margin:0;padding:30px 34px}
+  .hd{display:grid;grid-template-columns:150px 1fr 250px;gap:18px;align-items:center}.hd img{width:140px}
+  .co{border-left:2px solid var(--line);padding-left:14px;color:var(--mut);line-height:1.55}.co b{display:block;font-size:14px;color:var(--name);margin-bottom:2px}
+  .box{background:var(--soft);border:1.6px solid var(--line);border-radius:14px;text-align:center;padding:12px 10px}
+  .box .r{padding-bottom:7px;border-bottom:1px solid var(--line);font-size:12.5px}.box .t{color:var(--a);font-weight:700;font-size:16px;margin:9px 0 7px;line-height:1.25}.box .n{font-size:13px}
+  .cl{display:grid;grid-template-columns:1fr 290px;gap:22px;margin:22px 0 4px}.kv{display:grid;grid-template-columns:92px 1fr;row-gap:7px;align-content:start}.kv2{grid-template-columns:130px 1fr}.kv span{font-weight:700;color:#444}
+  table.it{width:100%;border-collapse:separate;border-spacing:0;margin-top:16px;border:1.4px solid var(--line);border-radius:10px;overflow:hidden}
+  table.it th{background:var(--soft);font-weight:400;padding:7px 6px;border-bottom:1px solid var(--line);text-align:center}table.it td{padding:6px;vertical-align:top;border-left:1px solid var(--line)}table.it td:first-child{border-left:0}
+  table.it tr.f td{height:90px}.r{text-align:right}.c{text-align:center}
+  .son{margin:9px 0 16px;font-size:11.5px}.son b{margin-right:16px}
+  .bt{display:grid;grid-template-columns:1fr 250px;gap:26px;align-items:start}.obs b{display:block;margin-bottom:5px}.obs p{margin:0 0 5px;color:var(--mut)}.web{color:var(--name);font-weight:700}
+  .tot{display:grid;grid-template-columns:1fr 1fr;gap:5px}.tot span{background:var(--soft);border-radius:8px;padding:6px 9px}.tot b{border:1px solid var(--line);border-radius:8px;padding:6px 9px;text-align:right;font-weight:400}
+  .tot .T{background:var(--b);color:#fff;font-weight:700;font-size:13px}.tot .TV{border:1.6px solid var(--b);background:var(--soft);font-weight:700;font-size:13px}
+  .g2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}.cbox{border:1.4px solid var(--line);border-radius:10px;overflow:hidden}.cbox h4{margin:0;background:var(--soft);padding:6px 11px;font-size:11.5px;font-weight:400;border-bottom:1px solid var(--line)}.cbox div{padding:9px 11px;line-height:1.6}.cbox i{font-style:normal;color:var(--mut)}
+  .cbox table td{padding:2px 12px 2px 0}.sig{display:grid;grid-template-columns:1fr 1fr;gap:70px;margin-top:56px;text-align:center}.sig div{border-top:1px solid var(--mut);padding-top:6px;color:var(--mut)}
+  .foot{margin-top:28px;text-align:right;color:#666;font-size:10.5px;line-height:1.6}
+  .bar{position:fixed;bottom:14px;right:14px}.bar button{font:inherit;padding:8px 14px;border-radius:8px;border:0;background:var(--a);color:#fff;cursor:pointer}
+  @media print{.bar{display:none}body{padding:0}@page{size:A4;margin:12mm}}`;
+function docHead(title, tipo, numero){
+  const e = typeof empresa === 'object' && empresa ? empresa : {}, b = typeof billing === 'object' && billing ? billing : {};
+  const rs = b.razon_social || e.razon_social || "REYNA'S SUPERFOODS S.A.C.", ruc = b.ruc || e.ruc || '';
+  const dir = b.direccion ? [b.direccion, [b.distrito, b.provincia, b.departamento].filter(Boolean).join(' - ')].filter(Boolean) : [e.direccion || ''];
+  const c = qDefaults(), mail = c.email || e.correo || '';
+  const wa = String(window.REYNAS?.whatsapp || '').replace(/^51/, ''); if (!c.phone && /^9\d{8}$/.test(wa)) c.phone = wa.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3');
+  return { rs, ruc, html: `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${DOC_CSS}</style></head><body><div class="bar"><button onclick="print()">Imprimir o guardar PDF</button></div>
+    <div class="hd"><img src="${LOGO.startsWith('data:') ? LOGO : location.origin + LOGO}" alt="Reyna's Superfoods"><div class="co"><b>${esc(rs)}</b>${dir.map(x => esc(x)).join('<br>')}${c.phone ? `<br>Cel: ${esc(c.phone)}` : ''}${mail ? `<br>${esc(mail)}` : ''}</div>
+    <div class="box"><div class="r">${ruc ? 'RUC: ' + esc(ruc) : '&nbsp;'}</div><div class="t">${tipo}</div><div class="n">Nro. ${esc(numero)}</div></div></div>` };
+}
 function printQuote(r){
   const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver la cotización.', 'err'); return; }
-  const e = typeof empresa === 'object' && empresa ? empresa : {}, b = typeof billing === 'object' && billing ? billing : {};
   const c = { ...qDefaults(), ...(r.contact || {}) }, sym = CUR[r.currency] || 'S/', m = v => `${sym} ${S2(Number(v) || 0)}`;
-  const rs = b.razon_social || e.razon_social || "REYNA'S SUPERFOODS S.A.C.", ruc = b.ruc || e.ruc || '', dir = b.direccion || e.direccion || '';
   const accs = (QSET?.accounts || []);
   const sub = r.subtotal ?? lineTotal(r.items), disc = Number(r.discount) || 0, igv = r.igv ?? 0;
-  w.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Cotización ${esc(r.code)}</title><style>
-    *{box-sizing:border-box}body{font:12.5px/1.45 Arial,Helvetica,sans-serif;color:#222;margin:0;padding:28px 34px}
-    .hd{display:grid;grid-template-columns:150px 1fr 210px;gap:18px;align-items:center;padding-bottom:16px;border-bottom:2px solid #3B6E3F}
-    .hd img{width:130px}.co{text-align:center}.co b{font-size:16px;display:block}.co small{color:#555;display:block}
-    .num{border:1px solid #3B6E3F;border-radius:6px;overflow:hidden;text-align:center}.num div:first-child{background:#5DA844;color:#fff;font-weight:700;padding:8px;letter-spacing:.5px}.num div:last-child{padding:8px;font-weight:700}
-    .two{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}.bx{border:1px solid #cfd6cc;border-radius:6px;padding:10px 12px}
-    .bx h4{margin:0 0 6px;color:#B03A2E;font-size:11px}.bx table td{padding:1px 6px 1px 0;vertical-align:top}.bx table td:first-child{font-weight:700;width:96px;font-size:11px}
-    .dt{margin-top:12px}.dt .g{display:grid;grid-template-columns:1fr 1fr;gap:2px 20px}
-    table.it{width:100%;border-collapse:collapse;margin-top:16px}table.it th{background:#2b2b2b;color:#fff;font-size:11px;padding:7px;text-align:left}table.it td{padding:7px;border-bottom:1px solid #e3e3e3}.r{text-align:right}
-    .ft{display:grid;grid-template-columns:1fr 250px;gap:16px;margin-top:14px;align-items:start}
-    .acc{border:1px solid #cfd6cc;border-radius:6px;overflow:hidden}.acc h4{margin:0;background:#eef2ec;padding:6px 10px;font-size:11px}.acc td{padding:4px 10px;font-size:11.5px}.acc .n{color:#B03A2E;font-weight:700}
-    .tt{border:1px solid #cfd6cc;border-radius:6px;overflow:hidden}.tt div{display:flex;justify-content:space-between;padding:6px 12px}.tt .big{background:#2b2b2b;color:#fff;font-weight:700;font-size:14px}
-    .sig{margin-top:26px}.obs{margin-top:12px}.foot{margin-top:30px;border-top:1px solid #ddd;padding-top:8px;text-align:center;color:#888;font-size:10.5px}
-    .bar{position:fixed;bottom:14px;right:14px}.bar button{font:inherit;padding:8px 14px;border-radius:8px;border:0;background:#3B6E3F;color:#fff;cursor:pointer}@media print{.bar{display:none}body{padding:0}}
-    </style></head><body><div class="bar"><button onclick="print()">Imprimir o guardar PDF</button></div>
-    <div class="hd"><img src="${LOGO.startsWith('data:') ? LOGO : location.origin + LOGO}" alt="Reyna's Superfoods"><div class="co"><b>${esc(rs)}</b><small>${esc(dir)}</small>${c.phone ? `<small><b>Atención al cliente:</b> ${esc(c.phone)}</small>` : ''}</div>
-    <div class="num"><div>COTIZACIÓN</div><div>${esc(r.code)}</div></div></div>
-    <div class="two"><div class="bx"><h4>EMISOR</h4><table><tr><td>Razón social:</td><td>${esc(rs)}</td></tr>${ruc ? `<tr><td>RUC:</td><td>${esc(ruc)}</td></tr>` : ''}${c.email ? `<tr><td>Correo:</td><td>${esc(c.email)}</td></tr>` : ''}${c.phone ? `<tr><td>Teléfono:</td><td>${esc(c.phone)}</td></tr>` : ''}</table></div>
-    <div class="bx"><h4>CLIENTE</h4><table><tr><td>Nombre:</td><td>${esc(r.customer_name || '-')}</td></tr><tr><td>${esc(DOCS[r.customer_doc_type] && r.customer_doc_type !== 'ninguno' ? DOCS[r.customer_doc_type] : 'Documento')}:</td><td>${esc(r.customer_doc || '-')}</td></tr><tr><td>Correo:</td><td>${esc(c.customer_email || '-')}</td></tr><tr><td>Teléfono:</td><td>${esc(c.customer_phone || '-')}</td></tr></table></div></div>
-    <div class="bx dt"><h4>DATOS DE LA COTIZACIÓN</h4><div class="g"><div><b>Fecha de emisión:</b> ${fDate(r.created_at || new Date())}</div><div><b>Condición de pago:</b> ${r.payment_type === 'credito' ? 'Crédito' : 'Contado'}</div>
-    <div><b>Validez de la oferta:</b> ${r.valid_days != null ? r.valid_days + ' días' : (r.valid_until ? 'hasta ' + fDate(r.valid_until) : '-')}</div><div><b>Moneda:</b> ${r.currency === 'USD' ? 'DÓLARES AMERICANOS' : 'SOLES'}</div></div></div>
-    <table class="it"><tr><th>N.°</th><th>Cant.</th><th>Unidad</th><th>Descripción</th><th class="r">Precio unit.</th><th class="r">Total</th></tr>
-    ${r.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.qty)}</td><td>${uShort(i.unit)}</td><td>${esc(i.name)}</td><td class="r">${m(i.price)}</td><td class="r">${m(i.qty * i.price)}</td></tr>`).join('')}</table>
-    <div class="ft"><div>${accs.length ? `<div class="acc"><h4>NÚMEROS DE CUENTA ${esc(rs)}</h4><table>${accs.map(a => `<tr><td><b>${esc(a.bank)}</b></td><td>${esc(a.type)}</td><td>${esc(a.number)}${a.note ? ` <span class="n">${esc(a.note)}</span>` : ''}</td></tr>`).join('')}</table></div>` : ''}
-    ${r.notes ? `<p class="obs"><b>Observaciones:</b> ${esc(r.notes)}</p>` : ''}</div>
-    <div class="tt"><div><span>Subtotal</span><span>${m(sub)}</span></div>${disc ? `<div><span>Descuento</span><span>− ${m(disc)}</span></div>` : ''}${r.with_igv !== false ? `<div><span>IGV (18 %)</span><span>${m(igv)}</span></div>` : ''}<div class="big"><span>TOTAL</span><span>${m(r.total)}</span></div></div></div>
-    <div class="sig">Atentamente,<br><br><b>${esc(c.seller || '')}</b>${c.seller_email ? '<br>' + esc(c.seller_email) : ''}</div>
-    <div class="foot">${[c.phone, location.host, ruc ? 'RUC ' + ruc : ''].filter(Boolean).map(esc).join('  ·  ')}</div></body></html>`);
+  const H = docHead(`Cotización ${r.code}`, 'COTIZACIÓN', r.code);
+  const until = r.valid_until ? fDate(r.valid_until) : (r.valid_days != null ? fDate(new Date(new Date(r.created_at || Date.now()).getTime() + r.valid_days * 864e5)) : '-');
+  const kvs = (rows, cls = '') => `<div class="kv ${cls}">${rows.filter(x => x[1]).map(([k, v]) => `<span>${esc(k)}</span><div>: ${esc(v)}</div>`).join('')}</div>`;
+  const docL = DOCS[r.customer_doc_type] && r.customer_doc_type !== 'ninguno' ? DOCS[r.customer_doc_type] : 'Documento';
+  const fill = Math.max(0, 4 - r.items.length);
+  w.document.write(H.html + `
+    <div class="cl">${kvs([['Señor(es)', r.customer_name || '-'], [docL, r.customer_doc || ''], ['Correo', c.customer_email], ['Teléfono', c.customer_phone]])}
+    ${kvs([['Fecha', fDate(r.created_at || new Date())], ['Válida hasta', until + (r.valid_days != null ? ` (${r.valid_days} días)` : '')], ['Condición de pago', r.payment_type === 'credito' ? 'CRÉDITO' : 'CONTADO'], ['Moneda', r.currency === 'USD' ? 'DÓLARES' : 'SOLES']], 'kv2')}</div>
+    <table class="it"><tr><th>Ítem</th><th>Descripción</th><th>Cantidad</th><th>U.M.</th><th>Precio Unit.</th><th>Importe</th></tr>
+    ${r.items.map((i, n) => `<tr${n === r.items.length - 1 && fill ? ' class="f"' : ''}><td class="c">${n + 1}</td><td>${esc(String(i.name || '').toUpperCase())}</td><td class="r">${S2(Number(i.qty) || 0)}</td><td class="c">${esc(i.unit || 'NIU')}</td><td class="r">${S2(Number(i.price) || 0)}</td><td class="r">${S2((Number(i.qty) || 0) * (Number(i.price) || 0))}</td></tr>`).join('')}</table>
+    <div class="son"><b>SON:</b>${esc(letras(Number(r.total) || 0, r.currency))}</div>
+    <div class="bt"><div class="obs"><b>Observaciones:</b>${r.notes ? `<p>${esc(r.notes)}</p>` : ''}<p>${r.with_igv !== false ? 'Precios unitarios sin IGV; el IGV se suma en el total.' : 'Precios con IGV incluido.'}</p><p class="web">${esc(location.host)}</p></div>
+    <div class="tot"><span>Subtotal</span><b>${m(sub)}</b>${disc ? `<span>Descuento</span><b>− ${m(disc)}</b>` : ''}${r.with_igv !== false ? `<span>IGV (18 %)</span><b>${m(igv)}</b>` : ''}<span class="T">TOTAL</span><b class="TV">${m(r.total)}</b></div></div>
+    <div class="g2">${accs.length ? `<div class="cbox"><h4>Cuentas para el pago</h4><div><table>${accs.map(a => `<tr><td><b>${esc(a.bank)}</b></td><td>${esc(a.type)}</td><td>${esc(a.number)}${a.note ? ` <i>${esc(a.note)}</i>` : ''}</td></tr>`).join('')}</table></div></div>` : ''}
+    <div class="cbox"><h4>Condiciones</h4><div>Validez de la oferta: ${r.valid_days != null ? r.valid_days + ' días' : 'hasta ' + until}<br>Pago: ${r.payment_type === 'credito' ? 'al crédito' : 'al contado'}<br>${c.seller ? 'Atendido por: ' + esc(c.seller) + (c.seller_email ? ' · ' + esc(c.seller_email) : '') : 'Precios sujetos a stock'}</div></div></div>
+    <div class="foot">Gracias por su preferencia<br>Cotización sin valor tributario</div></body></html>`);
   w.document.close();
+}
+// 885.80 -> "OCHOCIENTOS OCHENTA Y CINCO CON 80/100 SOLES"
+function letras(n, cur){
+  const U = ['', 'UNO', 'DOS', 'TRES', 'CUATRO', 'CINCO', 'SEIS', 'SIETE', 'OCHO', 'NUEVE', 'DIEZ', 'ONCE', 'DOCE', 'TRECE', 'CATORCE', 'QUINCE', 'DIECISEIS', 'DIECISIETE', 'DIECIOCHO', 'DIECINUEVE', 'VEINTE', 'VEINTIUNO', 'VEINTIDOS', 'VEINTITRES', 'VEINTICUATRO', 'VEINTICINCO', 'VEINTISEIS', 'VEINTISIETE', 'VEINTIOCHO', 'VEINTINUEVE'];
+  const D = ['', '', '', 'TREINTA', 'CUARENTA', 'CINCUENTA', 'SESENTA', 'SETENTA', 'OCHENTA', 'NOVENTA'];
+  const C = ['', 'CIENTO', 'DOSCIENTOS', 'TRESCIENTOS', 'CUATROCIENTOS', 'QUINIENTOS', 'SEISCIENTOS', 'SETECIENTOS', 'OCHOCIENTOS', 'NOVECIENTOS'];
+  const l100 = x => x < 30 ? U[x] : D[Math.floor(x / 10)] + (x % 10 ? ' Y ' + U[x % 10] : '');
+  const l1000 = x => x === 100 ? 'CIEN' : (C[Math.floor(x / 100)] + ' ' + l100(x % 100)).trim();
+  const w = x => { if (!x) return 'CERO'; const mi = Math.floor(x / 1e6), k = Math.floor(x % 1e6 / 1000), r = x % 1000; let s = '';
+    if (mi) s += mi === 1 ? 'UN MILLON ' : w(mi).replace(/UNO$/, 'UN') + ' MILLONES '; if (k) s += k === 1 ? 'MIL ' : l1000(k).replace(/UNO$/, 'UN') + ' MIL '; if (r) s += l1000(r); return s.trim(); };
+  const t = Math.round(n * 100), e = Math.floor(t / 100);
+  return `${w(e)} CON ${String(t % 100).padStart(2, '0')}/100 ${cur === 'USD' ? 'DOLARES AMERICANOS' : 'SOLES'}`;
 }
 
 async function renderQuo(){
@@ -849,30 +878,22 @@ let BRANCHES = [];
 async function loadBranches(){ try { BRANCHES = await T('branches', 'select=*&order=is_main.desc,name.asc'); } catch { BRANCHES = []; } return BRANCHES; }
 function printGuide(r){
   const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver la guía.', 'err'); return; }
-  const e = typeof empresa === 'object' && empresa ? empresa : {}, b = typeof billing === 'object' && billing ? billing : {};
-  const rs = b.razon_social || e.razon_social || "REYNA'S SUPERFOODS S.A.C.", ruc = b.ruc || e.ruc || '';
-  const kv = rows => rows.filter(x => x[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('');
-  const pub = r.transport_mode === 'publico';
-  w.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Guía ${esc(r.code)}</title><style>
-    *{box-sizing:border-box}body{font:12.5px/1.45 Arial,Helvetica,sans-serif;color:#222;margin:0;padding:28px 34px}
-    .hd{display:grid;grid-template-columns:140px 1fr 230px;gap:18px;align-items:center;padding-bottom:14px;border-bottom:2px solid #3B6E3F}.hd img{width:120px}.co b{font-size:15px;display:block}.co small{color:#555}
-    .num{border:1px solid #3B6E3F;border-radius:6px;overflow:hidden;text-align:center}.num div:first-child{background:#5DA844;color:#fff;font-weight:700;padding:7px;font-size:12px}.num div:last-child{padding:8px;font-weight:700}
-    .g{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}.bx{border:1px solid #cfd6cc;border-radius:6px;padding:10px 12px}.bx h4{margin:0 0 6px;color:#B03A2E;font-size:11px}
-    .bx td{padding:1px 8px 1px 0;vertical-align:top}.bx td:first-child{font-weight:700;width:130px;font-size:11px}
-    table.it{width:100%;border-collapse:collapse;margin-top:14px}table.it th{background:#2b2b2b;color:#fff;font-size:11px;padding:7px;text-align:left}table.it td{padding:7px;border-bottom:1px solid #e3e3e3}
-    .sig{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:60px;text-align:center}.sig div{border-top:1px solid #555;padding-top:6px}
-    .note{margin-top:14px;font-size:11px;color:#777}.bar{position:fixed;bottom:14px;right:14px}.bar button{font:inherit;padding:8px 14px;border-radius:8px;border:0;background:#3B6E3F;color:#fff;cursor:pointer}@media print{.bar{display:none}body{padding:0}}
-    </style></head><body><div class="bar"><button onclick="print()">Imprimir o guardar PDF</button></div>
-    <div class="hd"><img src="${LOGO.startsWith('data:') ? LOGO : location.origin + LOGO}" alt=""><div class="co"><b>${esc(rs)}</b><small>${ruc ? 'RUC ' + esc(ruc) : ''}</small></div><div class="num"><div>GUÍA DE REMISIÓN ${r.number ? 'ELECTRÓNICA ' : ''}REMITENTE</div><div>${esc(r.number ? r.series + '-' + r.number : r.code)}</div></div></div>
-    <div class="g"><div class="bx"><h4>DATOS DEL TRASLADO</h4><table>${kv([['Motivo', r.reason], ['Fecha de inicio', fDate(r.date)], ['Documento relacionado', r.related_doc], ['Peso bruto total', r.gross_weight != null ? `${r.gross_weight} ${r.weight_unit === 'TNE' ? 'TN' : 'KG'}` : ''], ['N.° de bultos', r.packages]])}</table></div>
-    <div class="bx"><h4>DESTINATARIO</h4><table>${kv([['Nombre o razón social', r.customer_name], [DOCS[r.customer_doc_type] || 'Documento', r.customer_doc]])}</table></div>
-    <div class="bx"><h4>PUNTO DE PARTIDA</h4><table>${kv([['Dirección', r.origin], ['Ubigeo', r.origin_ubigeo]])}</table></div>
-    <div class="bx"><h4>PUNTO DE LLEGADA</h4><table>${kv([['Dirección', r.destination], ['Ubigeo', r.destination_ubigeo]])}</table></div></div>
-    <div class="bx" style="margin-top:12px"><h4>TRANSPORTE ${pub ? 'PÚBLICO' : 'PRIVADO'}</h4><table>${pub ? kv([['Agencia', r.carrier], ['RUC', r.carrier_ruc], ['Registro MTC', r.carrier_mtc], ['Entrega a la agencia', fDate(r.delivery_date)]]) : (r.m1l ? kv([['Vehículo', 'Categoría M1 o L (auto pequeño o moto)']]) : kv([['Placa', r.plate], ['Conductor', [r.driver, r.driver_lastname].filter(Boolean).join(' ')], ['DNI', r.driver_doc], ['Licencia', r.driver_license]]))}</table></div>
-    <table class="it"><tr><th>N.°</th><th>Cantidad</th><th>Unidad</th><th>Descripción</th></tr>${(r.items || []).map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.qty)}</td><td>${uShort(i.unit)}</td><td>${esc(i.name)}</td></tr>`).join('')}</table>
-    ${r.notes ? `<p><b>Observaciones:</b> ${esc(r.notes)}</p>` : ''}
+  const pub = r.transport_mode === 'publico', num = r.number ? `${r.series}-${r.number}` : r.code;
+  const H = docHead(`Guía ${num}`, r.number ? 'GUÍA DE REMISIÓN<br>ELECTRÓNICA REMITENTE' : 'GUÍA DE REMISIÓN<br>REMITENTE', num);
+  const kv = rows => rows.filter(x => x[1] != null && x[1] !== '').map(([k, v]) => `<i>${esc(k)}:</i> ${esc(v)}`).join('<br>');
+  const items = r.items || [], fill = Math.max(0, 4 - items.length);
+  w.document.write(H.html + `
+    <div class="g2"><div class="cbox"><h4>Datos del traslado</h4><div>${kv([['Fecha de emisión', fDate(r.issued_at || r.created_at || new Date())], ['Fecha de inicio del traslado', fDate(r.date)], ['Motivo', String(r.reason || '').toUpperCase()], ['Peso bruto total', r.gross_weight != null ? `${S2(Number(r.gross_weight))} ${r.weight_unit === 'TNE' ? 'TNE' : 'KGM'}` : ''], ['Bultos', r.packages], ['Documento relacionado', r.related_doc]])}</div></div>
+    <div class="cbox"><h4>Destinatario</h4><div>${kv([['Razón social', String(r.customer_name || '').toUpperCase()], [DOCS[r.customer_doc_type] || 'Documento', r.customer_doc]])}</div></div>
+    <div class="cbox"><h4>Punto de partida</h4><div>${esc(String(r.origin || '').toUpperCase())}${r.origin_ubigeo ? `<br><i>Ubigeo:</i> ${esc(r.origin_ubigeo)}` : ''}</div></div>
+    <div class="cbox"><h4>Punto de llegada</h4><div>${esc(String(r.destination || '').toUpperCase())}${r.destination_ubigeo ? `<br><i>Ubigeo:</i> ${esc(r.destination_ubigeo)}` : ''}</div></div></div>
+    <div class="cbox" style="margin-top:14px"><h4>Transporte ${pub ? 'público' : 'privado'}</h4><div>${pub ? kv([['Agencia', String(r.carrier || '').toUpperCase()], ['RUC', r.carrier_ruc], ['Registro MTC', r.carrier_mtc], ['Entrega a la agencia', r.delivery_date ? fDate(r.delivery_date) : '']]).replace(/<br>/g, ' &nbsp;&nbsp; ')
+      : r.m1l ? 'Vehículo categoría M1 o L (auto pequeño o moto)' : kv([['Placa', r.plate], ['Conductor', [r.driver, r.driver_lastname].filter(Boolean).join(' ').toUpperCase()], ['DNI', r.driver_doc], ['Licencia', r.driver_license]]).replace(/<br>/g, ' &nbsp;&nbsp; ')}</div></div>
+    <table class="it"><tr><th>Ítem</th><th>Descripción</th><th>Cantidad</th><th>U.M.</th></tr>
+    ${items.map((i, n) => `<tr${n === items.length - 1 && fill ? ' class="f"' : ''}><td class="c">${n + 1}</td><td>${esc(String(i.name || '').toUpperCase())}</td><td class="r">${S2(Number(i.qty) || 0)}</td><td class="c">${esc(i.unit || 'NIU')}</td></tr>`).join('')}</table>
+    ${r.notes ? `<div class="obs" style="margin-top:12px"><b>Observaciones:</b><p>${esc(r.notes)}</p></div>` : ''}
     <div class="sig"><div>Remitente</div><div>Recibí conforme</div></div>
-    <p class="note">${r.status === 'emitida' ? 'Representación impresa de la guía de remisión electrónica remitente, emitida ante SUNAT por Factus.' : 'Documento interno para acompañar la carga (aún no emitida ante SUNAT).'}</p></body></html>`);
+    <div class="foot">${r.status === 'emitida' ? 'Representación impresa de la GUÍA DE REMISIÓN ELECTRÓNICA REMITENTE<br>Consulte su comprobante en www.sunat.gob.pe' : 'Documento interno para acompañar la carga (aún no emitida ante SUNAT)'}</div></body></html>`);
   w.document.close();
 }
 const GST = { borrador:['amber','Borrador','#E0A100'], pendiente:['amber','Enviada','#C98A00'], emitida:['green','Emitida','#2E8B57'], rechazada:['red','Con error','#C0392B'], anulada:['grey','Anulada','#9A9385'] };
