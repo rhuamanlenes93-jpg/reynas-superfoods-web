@@ -486,7 +486,7 @@ select.a-in{padding-right:34px}
 .b-sum{font-size:13.5px;color:var(--muted);margin:0 0 12px}
 .b-sum b{color:var(--ink)}
 /* modo vendedor: solo caja, cotizaciones, clientes e inventario (solo ver) */
-.is-staff .adm-nav [data-view]:not([data-view=caja]):not([data-view=quo]):not([data-view=cli]):not([data-view=inv]){display:none}
+.is-staff .adm-nav [data-view]:not([data-view=quo]):not([data-view=inv]){display:none}
 .is-staff [data-gqset],.is-staff [data-gbill],.is-staff [data-gdone],.is-staff #gv_cli [data-gdel],.is-staff #gv_cli [data-gedit]{display:none !important}
 .is-staff .g-card-f:empty{display:none}
 /* guía: pasos y modalidad */

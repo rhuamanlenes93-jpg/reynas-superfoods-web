@@ -297,9 +297,9 @@ function aMsg(t, kind = 'ok'){
   m.textContent = t; m.className = 'adm-msg ' + kind; m.hidden = false;
   if (kind !== 'err') msgT = setTimeout(() => { m.hidden = true; }, 4500);
 }
-// Rol de quien entra: 'admin' (todo el panel) o 'staff' (vendedor: caja, cotizaciones, clientes e inventario)
+// Rol de quien entra: 'admin' (todo el panel) o 'staff' (vendedor: solo inventario y cotizaciones)
 let aRole = null;
-const STAFF_VIEWS = ['caja', 'quo', 'cli', 'inv'];
+const STAFF_VIEWS = ['inv', 'quo']; // el vendedor solo ve Inventario y Cotizaciones (pedido de Reyna)
 async function isAdminUser(){
   aRole = null;
   try { if ((await sb('/rest/v1/admins?select=user_id', { auth:true })).length > 0) aRole = 'admin'; } catch {}
@@ -356,7 +356,7 @@ const VIEWS = {
   bill: ['Facturación', 'Boletas y facturas electrónicas de tus ventas.'],
 };
 function aGo(v){
-  if (aRole === 'staff' && !STAFF_VIEWS.includes(v)) v = 'caja';
+  if (aRole === 'staff' && !STAFF_VIEWS.includes(v)) v = 'inv';
   view = v;
   admin.querySelectorAll('.adm-nav [data-view]').forEach(b => b.toggleAttribute('aria-current', b.dataset.view === v));
   admin.querySelectorAll('[data-v]').forEach(s => { s.hidden = s.dataset.v !== v; });
@@ -371,7 +371,7 @@ admin.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () 
 async function renderAdmin(){
   try { const em = localStorage.getItem('reynas.adminEmail'); if (em) $('#aUser').textContent = em; } catch {}
   if (aRole === 'staff'){
-    if (!STAFF_VIEWS.includes(view)) view = 'caja';
+    if (!STAFF_VIEWS.includes(view)) view = 'inv';
     try { const st = await sb('/rest/v1/settings?select=key,value'); billing = (st.find(x => x.key === 'billing') || {}).value || {}; empresa = (st.find(x => x.key === 'empresa') || {}).value || {}; } catch {}
     aGo(view); return;
   }

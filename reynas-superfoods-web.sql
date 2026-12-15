@@ -763,3 +763,7 @@ create policy products_staff_update on public.products for update to authenticat
 create policy stock_moves_staff_read on public.stock_moves for select to authenticated using ((select private.is_staff()));
 create policy stock_moves_staff_insert on public.stock_moves for insert to authenticated with check ((select private.is_staff()) and kind in ('entrada','salida','ajuste'));
 -- (trigger private.guard_staff_product: el vendedor no cambia lo que se ve en la tienda web)
+
+-- 24. Vendedor solo con Inventario y Cotizaciones (pedido de Reyna 15/12): ya no usa la Caja
+drop policy if exists cash_moves_staff on public.cash_moves;
+drop policy if exists cash_sessions_staff on public.cash_sessions;
