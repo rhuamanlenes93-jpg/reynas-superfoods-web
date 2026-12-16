@@ -13,6 +13,10 @@ const AFECT = { gravado:'Gravado', exonerado:'Exonerado', inafecto:'Inafecto' };
 const DET_COD = [['001','Azúcar y melaza de caña',10],['003','Alcohol etílico',10],['004','Recursos hidrobiológicos',4],['005','Maíz amarillo duro',4],['008','Madera',4],['009','Arena y piedra',10],['010','Residuos, subproductos, desechos',15],['012','Intermediación laboral y tercerización',12],['014','Carnes y despojos comestibles',4],['016','Aceite de pescado',10],['017','Harina, polvo y pellets de pescado',4],['019','Arrendamiento de bienes muebles',10],['020','Mantenimiento y reparación de bienes muebles',12],['021','Movimiento de carga',10],['022','Otros servicios empresariales',12],['024','Comisión mercantil',10],['025','Fabricación de bienes por encargo',10],['026','Servicio de transporte de personas',10],['027','Servicio de transporte de carga',4],['030','Contratos de construcción',4],['035','Bienes exonerados del IGV',1.5],['037','Demás servicios gravados con el IGV',12],['039','Minerales no metálicos',10],['040','Bien inmueble gravado con IGV',4]];
 const MEDIOS = [['001','Depósito en cuenta'],['003','Transferencia de fondos'],['004','Orden de pago'],['999','Otros']];
 const r2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+// Valor unitario sin IGV con hasta 6 decimales: S/ 50.00 con IGV = 42.372881 sin IGV, y 100 kg dan S/ 5,000.00 exactos (no 4,999.66).
+// A Factus se envía con 4 decimales, como su ejemplo oficial; en pantalla se muestra igual que en el comprobante.
+const r6 = n => Math.round((Number(n) + Number.EPSILON) * 1e6) / 1e6;
+const vtx = (v, d = 4) => { const s = (Math.round((Number(v) + Number.EPSILON) * 10 ** d) / 10 ** d).toFixed(d); const [a, b] = s.split('.'); return a + '.' + (b.replace(/0+$/, '').padEnd(2, '0')); };
 const n2 = v => { const x = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(x) ? x : 0; };
 const today = () => new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
 const fD = d => d ? d.split('-').reverse().join('/') : '';
@@ -61,7 +65,7 @@ function openWizard(o){
       const p = n2(i.price), igv = (billing.igv_type || 'gravado') === 'exonerado' ? 'exonerado' : 'gravado';
       const srv = /delivery|env[ií]o|flete|servicio/i.test(i.name);
       return { kind: srv ? 'servicio' : 'bien', qty: n2(i.qty) || 1, unit: i.unit || (srv ? 'ZZ' : 'NIU'), code: '', name: String(i.name + (i.size ? ` (${i.size})` : '')).toUpperCase(),
-        value: i.value != null ? r2(i.value) : r2(igv === 'gravado' ? p / 1.18 : p), igv: i.igv || igv, pid: i.pid || '' };
+        value: i.value != null ? r6(i.value) : r6(igv === 'gravado' ? p / 1.18 : p), igv: i.igv || igv, pid: i.pid || '' };
     }) };
   step = 0; editIdx = -1; err('');
   loadDetAcc().then(() => { if (!F.det.cta) F.det.cta = DET_ACC; });
@@ -117,15 +121,16 @@ function s2(){
         <label class="af">Unidad de medida<select class="a-in" name="iunit">${UNIDADES.map(([k, t]) => `<option value="${k}"${(e?.unit || (e?.kind === 'servicio' ? 'ZZ' : 'KGM')) === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
         <label class="af">Código (opcional)<input class="a-in" name="icode" maxlength="30" value="${esc(e?.code || '')}"></label><span></span>
         <label class="af span2">Descripción<textarea class="a-in" name="iname" rows="2" maxlength="250" placeholder="Ej.: HARINA DE LÚCUMA (SACO X 25 KG)">${esc(e?.name || '')}</textarea><small>Escribe una palabra (ej.: <b>lúcuma</b>) y elige de tu inventario: se llenan el nombre, la unidad y el precio. También puedes escribirlo libre.</small></label>
-        <label class="af">Valor unitario (sin IGV)<input class="a-in" name="ival" inputmode="decimal" value="${e ? r2(e.value).toFixed(2) : ''}" placeholder="0.00"><small data-ipre></small></label>
-        <label class="af">Descuento (opcional)<input class="a-in" name="idisc" inputmode="decimal" value="${e?.disc ? r2(e.disc).toFixed(2) : ''}" placeholder="0.00"></label>
+        <label class="af">Valor unitario (sin IGV)<input class="a-in" name="ival" inputmode="decimal" value="${e ? vtx(e.value, 6) : ''}" placeholder="0.00"><small data-ipre></small></label>
+        <label class="af">o precio con IGV<input class="a-in" name="ipre" inputmode="decimal" placeholder="0.00"><small>Escribe el precio final y el valor sin IGV se calcula exacto.</small></label>
+        <label class="af">Descuento (opcional)<input class="a-in" name="idisc" inputmode="decimal" value="${e?.disc ? r2(e.disc).toFixed(2) : ''}" placeholder="0.00"><small>Se resta del valor unitario (así lo recibe Factus hoy).</small></label><span></span>
       </div>
       <div class="f-q"><div><b>IGV</b><small>Gravado = con IGV 18 %. Exonerado e inafecto = sin IGV.</small></div><div class="f-yn f-three">${Object.entries(AFECT).map(([k, t]) => `<label><input type="radio" name="iigv" value="${k}"${(e?.igv || ((billing.igv_type || 'gravado') === 'exonerado' ? 'exonerado' : 'gravado')) === k ? ' checked' : ''}><span>${t}</span></label>`).join('')}</div></div>
       <p class="f-itot" data-itot></p>
       <div class="row-end"><button class="btn ghost" type="button" data-icancel>Cancelar</button><button class="btn pri" type="button" data-iok>Aceptar</button></div></div>` : '';
   return `${editor}${editIdx === -1 ? `<div class="row-end f-addrow"><button class="btn sec" type="button" data-iadd>${ico('plus')}Adicionar ítem</button></div>` : ''}
     ${F.items.length ? `<div class="f-items"><div class="f-ir f-ih"><span>Cant.</span><span>Unidad</span><span>Descripción</span><span>Valor unit.</span><span>IGV</span><span>Importe</span><span></span></div>
-      ${c.its.map((i, k) => `<div class="f-ir"><span>${i.qty}</span><span>${uName(i.unit)}</span><span><b>${esc(i.name)}</b><small>${i.kind === 'servicio' ? 'Servicio' : 'Bien'}${i.code ? ' · ' + esc(i.code) : ''}</small></span><span>${r2(i.value).toFixed(2)}</span><span>${AFECT[i.igv]}</span><span>${m(i.total)}</span>
+      ${c.its.map((i, k) => `<div class="f-ir"><span>${i.qty}</span><span>${uName(i.unit)}</span><span><b>${esc(i.name)}</b><small>${i.kind === 'servicio' ? 'Servicio' : 'Bien'}${i.code ? ' · ' + esc(i.code) : ''}</small></span><span>${vtx(i.value)}</span><span>${AFECT[i.igv]}</span><span>${m(i.total)}</span>
         <span><button class="btn ghost sm" type="button" data-iedit="${k}">Editar</button><button class="btn icon dan" type="button" data-idel="${k}" aria-label="Quitar">${ico('trash')}</button></span></div>`).join('')}</div>`
       : (editIdx === -1 ? '<p class="aempty">Todavía no hay ítems. Toca <b>“Adicionar ítem”</b>.</p>' : '')}
     ${F.items.length ? totalsHTML(c) : ''}`;
@@ -157,7 +162,7 @@ function s4(){
       <span>${F.cdt === 'ninguno' ? 'Documento' : F.cdt.toUpperCase()}</span><b>${esc(F.cdoc || '-')}</b>${fac && F.caddr ? `<span>Dirección del cliente</span><b>${esc(F.caddr)}</b>` : ''}
       ${F.entrega.on ? `<span>Lugar de entrega</span><b>${esc(F.entrega.dir)}</b>` : ''}<span>Tipo de moneda</span><b>${F.currency === 'USD' ? 'DÓLARES AMERICANOS' : 'SOLES'}</b>
       <span>Forma de pago</span><b>${F.pago === 'credito' ? 'Crédito' : 'Contado'}</b>${F.obs ? `<span>Observación</span><b>${esc(F.obs)}</b>` : ''}${F.rel ? `<span>Doc. relacionado</span><b>${esc(F.rel)}</b>` : ''}</div>
-    <table class="f-ptbl"><tr><th>Cantidad</th><th>Unidad</th><th>Descripción</th><th>Valor unit.</th><th>Importe</th></tr>${c.its.map(i => `<tr><td>${i.qty}</td><td>${uName(i.unit).toUpperCase()}</td><td>${esc(i.name)}${i.igv !== 'gravado' ? ` <i>(${AFECT[i.igv].toLowerCase()})</i>` : ''}</td><td>${r2(i.value).toFixed(2)}</td><td>${r2(i.vv).toFixed(2)}</td></tr>`).join('')}</table>
+    <table class="f-ptbl"><tr><th>Cantidad</th><th>Unidad</th><th>Descripción</th><th>Valor unit.</th><th>Importe</th></tr>${c.its.map(i => `<tr><td>${i.qty}</td><td>${uName(i.unit).toUpperCase()}</td><td>${esc(i.name)}${i.igv !== 'gravado' ? ` <i>(${AFECT[i.igv].toLowerCase()})</i>` : ''}</td><td>${vtx(i.value)}</td><td>${r2(i.vv).toFixed(2)}</td></tr>`).join('')}</table>
     ${totalsHTML(c)}
     ${F.pago === 'credito' ? `<div class="f-pdet"><b>Crédito · monto pendiente de pago ${m(pend)}</b>${F.cuotas.map((q, i) => `<span>Cuota ${i + 1}: ${m(n2(q.monto))} · vence ${fD(q.fecha)}</span>`).join('')}</div>` : ''}
     ${F.det.on ? `<div class="f-pdet"><b>Información de la detracción</b><span>Leyenda: Operación sujeta al Sistema de Pago de Obligaciones Tributarias con el Gobierno Central</span><span>Bien o servicio: ${F.det.cod} ${esc((DET_COD.find(x => x[0] === F.det.cod) || [, ''])[1])} · Medio de pago: ${F.det.medio} ${esc((MEDIOS.find(x => x[0] === F.det.medio) || [, ''])[1])}</span><span>Cta. Banco de la Nación: ${esc(F.det.cta)} · Porcentaje: ${n2(F.det.pct).toFixed(2)} % · Monto: S/ ${c.det.toFixed(2)}</span></div>` : ''}
@@ -204,7 +209,8 @@ function validate(){
     if (!F.items.length) return err('Agrega al menos un ítem.');
     const c = calc();
     if (!(c.total > 0)) return err('El importe total debe ser mayor a 0.');
-    if (F.cdt === 'ninguno' && c.total * (F.currency === 'USD' ? 3.8 : 1) >= 700) return err('Para ventas desde S/ 700, SUNAT pide el documento del cliente. Retrocede y escríbelo.');
+    // SUNAT pide el documento del cliente desde S/ 700; en dólares se usa el tipo de cambio si está escrito, si no US$ 180 (igual que el resto del panel)
+    if (F.cdt === 'ninguno' && c.total >= (F.currency === 'USD' ? (n2(F.tc) > 0 ? 700 / n2(F.tc) : 180) : 700)) return err('Para ventas desde S/ 700, SUNAT pide el documento del cliente. Retrocede y escríbelo.');
   }
   if (step === 2 && F.det.on){
     if (!/^\d{8,20}$/.test(F.det.cta)) return err('Escribe la cuenta del Banco de la Nación (solo números).');
@@ -236,10 +242,15 @@ function wire(){
   const g = n => ed.querySelector(`[name="${n}"]`);
   const upd = () => {
     const igv = ed.querySelector('[name=iigv]:checked').value, val = n2(g('ival').value), qn = n2(g('iqty').value), vv = r2(qn * val - n2(g('idisc').value));
-    ed.querySelector('[data-ipre]').textContent = val ? (igv === 'gravado' ? `Precio con IGV: ${m(val * 1.18)}` : 'Sin IGV') : '';
+    ed.querySelector('[data-ipre]').textContent = val && igv !== 'gravado' ? 'Sin IGV' : '';
     ed.querySelector('[data-itot]').innerHTML = `Valor de venta <b>${m(vv)}</b> · IGV <b>${m(igv === 'gravado' ? vv * 0.18 : 0)}</b> · Importe total del ítem <b>${m(igv === 'gravado' ? vv * 1.18 : vv)}</b>`;
   };
-  ed.addEventListener('input', upd); ed.addEventListener('change', upd); upd();
+  const gravOn = () => ed.querySelector('[name=iigv]:checked').value === 'gravado';
+  const syncPre = () => { const v = n2(g('ival').value); g('ipre').value = v ? r2(gravOn() ? v * 1.18 : v).toFixed(2) : ''; };
+  const syncVal = () => { const p = n2(g('ipre').value); g('ival').value = p ? vtx(gravOn() ? p / 1.18 : p, 6) : ''; };
+  ed.addEventListener('input', e => { if (e.target.name === 'ipre') syncVal(); else if (e.target.name === 'ival') syncPre(); upd(); });
+  ed.addEventListener('change', e => { if (e.target.name === 'iigv') syncPre(); upd(); });
+  syncPre(); upd();
   ed.querySelectorAll('[name=ikind]').forEach(x => x.addEventListener('change', () => { g('iunit').value = x.value === 'servicio' ? 'ZZ' : (g('iunit').value === 'ZZ' ? 'NIU' : g('iunit').value); }));
   // buscador del inventario dentro de la misma descripción (sin tildes ni mayúsculas, con errores pequeños)
   const RP = window.rsfProds;
@@ -247,7 +258,7 @@ function wire(){
     const fill = p => {
       g('iname').value = RP.dn(p).toUpperCase(); ed.dataset.pid = p.id;
       if (p.doc_unit && g('iunit').querySelector(`option[value="${p.doc_unit}"]`)) g('iunit').value = p.doc_unit;
-      if (RP.sp(p) != null) g('ival').value = r2(RP.sp(p)).toFixed(2);
+      if (RP.sp(p) != null){ g('ival').value = vtx(RP.sp(p), 6); syncPre(); }
       upd(); g('iqty').focus(); g('iqty').select();
     };
     RP.attach(g('iname'), fill);
@@ -256,12 +267,14 @@ function wire(){
   ed.querySelector('[data-icancel]').addEventListener('click', () => { editIdx = -1; render(); });
   ed.querySelector('[data-iok]').addEventListener('click', () => {
     const it = { kind: ed.querySelector('[name=ikind]:checked').value, qty: n2(g('iqty').value), unit: g('iunit').value, code: g('icode').value.trim(),
-      name: g('iname').value.trim(), value: n2(g('ival').value), disc: n2(g('idisc').value), igv: ed.querySelector('[name=iigv]:checked').value,
+      name: g('iname').value.trim(), value: r6(n2(g('ival').value)), disc: n2(g('idisc').value), igv: ed.querySelector('[name=iigv]:checked').value,
       pid: ed.dataset.pid || (editIdx >= 0 ? F.items[editIdx].pid : '') };
     if (!it.name) return err('Escribe la descripción del ítem.');
     if (!(it.qty > 0)) return err('La cantidad debe ser mayor a 0.');
     if (!(it.value > 0)) return err('Escribe el valor unitario.');
     if (it.disc < 0 || it.disc >= it.qty * it.value) return err('El descuento debe ser menor al valor de venta del ítem.');
+    // Factus aún no confirma cómo recibir el descuento por ítem: se resta del valor unitario (el total no cambia)
+    if (it.disc > 0){ it.value = r6((it.qty * it.value - it.disc) / it.qty); it.disc = 0; }
     if (editIdx >= 0) F.items[editIdx] = it; else F.items.push(it);
     editIdx = -1; render();
   });
@@ -280,7 +293,7 @@ async function emit(){
   const kinds = [...new Set(c.its.map(i => i.igv))];
   // "price" = precio final por unidad (lo que usa la función de emisión); "value" = valor unitario sin IGV (como en SUNAT)
   const items = c.its.map(i => ({ ...(i.pid ? { pid: i.pid } : {}), name: i.name, qty: i.qty, unit: i.unit, kind: i.kind, code: i.code || undefined, igv: i.igv,
-    value: r2(i.value), disc: i.disc || 0, price: r2(i.total / i.qty) }));
+    value: r6(i.value), disc: i.disc || 0, price: r2(i.total / i.qty) }));
   const extra = { pago: { tipo: F.pago, cuotas: F.pago === 'credito' ? F.cuotas.map(q => ({ monto: r2(n2(q.monto)), fecha: q.fecha })) : [] },
     detraccion: F.det.on ? { on: true, codigo: F.det.cod, cuenta: F.det.cta, medio: F.det.medio, porcentaje: n2(F.det.pct), monto: c.det, tc: F.currency === 'USD' ? n2(F.tc) : null } : { on: false },
     observaciones: F.obs || null, doc_relacionado: F.rel || null, op: { gravadas: c.grav, exoneradas: c.exo, inafectas: c.ina } };
@@ -292,6 +305,7 @@ async function emit(){
       subtotal: r2(c.grav + c.exo + c.ina), igv: c.igv, total: c.total, currency: F.currency,
       delivery_address: F.entrega.on ? F.entrega.dir : null, extra } });
     if (typeof aInvoices !== 'undefined') aInvoices.unshift(inv);
+    window.rsfCustomer?.remember({ doc_type: F.cdt, doc_number: F.cdoc, name: F.cname, address: fac ? F.caddr : null });
     close(); err('');
     if (F.det.on || F.pago === 'credito'){
       aGo('bill'); if (typeof renderBilling === 'function') renderBilling();
@@ -320,7 +334,7 @@ NW.addEventListener('keydown', e => { if (e.key === 'Escape'){ e.stopPropagation
 let NC = null;
 // ítems de la factura original con su valor unitario sin IGV (si no lo guardó, se calcula del precio final)
 const baseItems = inv => (inv.items || []).map(i => { const g = (i.igv || inv.igv_type || 'gravado') === 'gravado' && inv.igv_type !== 'exonerado';
-  return { pid: i.pid || '', name: i.name, qty: n2(i.qty) || 1, unit: i.unit || 'NIU', kind: i.kind || 'bien', igv: i.igv || (inv.igv_type === 'exonerado' ? 'exonerado' : 'gravado'), value: i.value != null ? r2(i.value) : r2(g ? n2(i.price) / 1.18 : n2(i.price)), on: true }; });
+  return { pid: i.pid || '', name: i.name, qty: n2(i.qty) || 1, unit: i.unit || 'NIU', kind: i.kind || 'bien', igv: i.igv || (inv.igv_type === 'exonerado' ? 'exonerado' : 'gravado'), value: i.value != null ? r6(i.value) : r6(g ? n2(i.price) / 1.18 : n2(i.price)), on: true }; });
 window.openNC = function(inv){
   NC = { inv, motivo: '01', sustento: '', items: baseItems(inv) };
   $('#ncTitle').textContent = `Nota de crédito · ${inv.series}-${inv.number}`; nerr(''); NW.hidden = false; drawNC();
@@ -337,7 +351,7 @@ function drawNC(){
     <div class="f-items"><div class="f-ir f-ih f-nc"><span></span><span>Cant.</span><span>Descripción</span><span>Valor unit.</span><span>IGV</span><span>Importe</span></div>
     ${NC.items.map((i, k) => `<div class="f-ir f-nc${i.on ? '' : ' off'}"><span><input type="checkbox" data-ncon="${k}"${i.on ? ' checked' : ''}${full ? ' disabled' : ''} aria-label="Incluir ${esc(i.name)}"></span>
       <span><input class="a-in" data-ncq="${k}" inputmode="decimal" value="${i.qty}"${full ? ' disabled' : ''} aria-label="Cantidad"></span><span><b>${esc(i.name)}</b><small>${uName(i.unit)}</small></span>
-      <span><input class="a-in" data-ncv="${k}" inputmode="decimal" value="${i.value.toFixed(2)}"${full ? ' disabled' : ''} aria-label="Valor unitario"></span><span>${AFECT[i.igv]}</span><span>${s} ${r2((i.igv === 'gravado' ? 1.18 : 1) * i.qty * i.value).toFixed(2)}</span></div>`).join('')}</div>
+      <span><input class="a-in" data-ncv="${k}" inputmode="decimal" value="${vtx(i.value, 6)}"${full ? ' disabled' : ''} aria-label="Valor unitario"></span><span>${AFECT[i.igv]}</span><span>${s} ${r2((i.igv === 'gravado' ? 1.18 : 1) * i.qty * i.value).toFixed(2)}</span></div>`).join('')}</div>
     <div class="f-tot"><div><span>Valor de venta</span><b>${s} ${c.sub.toFixed(2)}</b></div><div><span>IGV (18 %)</span><b>${s} ${c.igv.toFixed(2)}</b></div><div class="big"><span>Total de la nota</span><b>${s} ${c.total.toFixed(2)}</b></div></div>
     <p class="hint">${['01','02','06','07'].includes(NC.motivo) ? 'Cuando SUNAT la acepte, los productos de tu inventario vuelven al stock.' : 'Este motivo no mueve el stock.'}</p>`;
   nb.querySelector('[name=ncm]').addEventListener('change', e => { NC.motivo = e.target.value; if ((MOTIVOS_NC.find(m => m[0] === NC.motivo) || [])[2]) NC.items = baseItems(NC.inv); drawNC(); });

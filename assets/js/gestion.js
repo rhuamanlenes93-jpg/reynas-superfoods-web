@@ -12,7 +12,12 @@ const fDate = d => d ? new Intl.DateTimeFormat('es-PE', { dateStyle:'medium' }).
 const fDT = d => d ? new Intl.DateTimeFormat('es-PE', { dateStyle:'short', timeStyle:'short' }).format(new Date(d)) : '';
 const num = v => { const n = Number(String(v ?? '').replace(',', '.').replace(/^s\/\s*/i, '')); return Number.isFinite(n) ? n : 0; };
 const S2 = n => (Math.round(n * 100) / 100).toFixed(2);
+// valor unitario con hasta 4 decimales (como se envía a SUNAT): 42.3729, 15.00
+const V4 = n => { const [a, b] = (Math.round((Number(n) || 0) * 1e4) / 1e4).toFixed(4).split('.'); return a + '.' + b.replace(/0+$/, '').padEnd(2, '0'); };
 const DOCS = { dni:'DNI', ruc:'RUC', ce:'CE', ninguno:'Sin documento' };
+// Botón "Imprimir o guardar PDF" de los documentos (cotización, comprobante, guía, orden de compra):
+// la seguridad de la web (CSP) bloquea onclick="print()" escrito dentro de la ventana, así que se conecta desde aquí.
+const wirePrint = w => { try { w.document.querySelectorAll('[data-print]').forEach(b => b.addEventListener('click', () => { try { w.focus(); w.print(); } catch {} })); } catch {} };
 const gErr = err => /does not exist|relation|schema cache|PGRST20[05]/i.test(String(err?.message || err))
   ? 'Este módulo todavía no está activado en la base de datos (falta ejecutar gestion.sql).' : friendly(err);
 
@@ -116,6 +121,19 @@ function wireDocLookup({ typeOf, numEl, nameEl, addrEl, stEl, onFill }){
   if (numEl.value) setTimeout(() => { if (!nameEl.value) run(); else last = numEl.value.replace(/\D/g, ''); }, 0);
 }
 window.rsfDoc = { lookup: lookupDoc, wire: wireDocLookup };
+// Guarda al cliente en "Clientes" la primera vez que se le factura, cotiza o hace una guía:
+// la próxima vez sus datos salen de aquí y no se gasta otra consulta de Decolecta (100 al mes).
+async function rememberCustomer(c){
+  try {
+    const doc = String(c?.doc_number || '').trim(), name = String(c?.name || '').trim();
+    if (!['dni', 'ruc', 'ce'].includes(c?.doc_type) || !/^[A-Za-z0-9-]{6,15}$/.test(doc) || name.length < 2) return;
+    const row = { doc_type: c.doc_type, doc_number: doc, name: name.slice(0, 200) };
+    const opt = (k, max) => { const v = String(c?.[k] || '').trim(); if (v) row[k] = v.slice(0, max); };
+    opt('address', 300); opt('phone', 30); opt('email', 120);
+    await sb('/rest/v1/customers?on_conflict=doc_number', { method:'POST', auth:true, prefer:'resolution=ignore-duplicates,return=minimal', body: row });
+  } catch {}
+}
+window.rsfCustomer = { remember: rememberCustomer };
 window.rsfPrint = { quote: r => printQuote(r), guide: r => printGuide(r), invoice: r => printInvoice(r) };
 window.rsfProds = { load: loadProds, list: () => PRODS, dn, sp, find: findProds, attach: attachSuggest };
 
@@ -424,8 +442,8 @@ function printDoc(title, code, rows, items, total, foot = '', sym = 'S/'){
     <table><tr><th>Cant.</th><th>Unidad</th><th>Descripción</th>${total != null ? '<th class="r">P. unit.</th><th class="r">Importe</th>' : ''}</tr>
     ${items.map(i => `<tr><td>${esc(i.qty)}</td><td>${uShort(i.unit)}</td><td>${esc(i.name)}</td>${total != null ? `<td class="r">${S2(i.price)}</td><td class="r">${S2(i.qty * i.price)}</td>` : ''}</tr>`).join('')}</table>
     ${total != null ? `<p class="tot">Total: ${sym} ${S2(total)}</p>` : ''}${foot}
-    <p><button onclick="print()">Imprimir</button></p></body></html>`);
-  w.document.close(); setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 400);
+    <p><button type="button" data-print>Imprimir</button></p></body></html>`);
+  w.document.close(); wirePrint(w); setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 400);
 }
 
 /* ---------- INVENTARIO ---------- */
@@ -568,7 +586,7 @@ function docHead(title, tipo, numero){
   const dir = b.direccion ? [b.direccion, [b.distrito, b.provincia, b.departamento].filter(Boolean).join(' - ')].filter(Boolean) : [e.direccion || ''];
   const c = qDefaults(), mail = c.email || e.correo || '';
   const wa = String(window.REYNAS?.whatsapp || '').replace(/^51/, ''); if (!c.phone && /^9\d{8}$/.test(wa)) c.phone = wa.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3');
-  return { rs, ruc, html: `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${DOC_CSS}</style></head><body><div class="bar"><button onclick="print()">Imprimir o guardar PDF</button></div>
+  return { rs, ruc, html: `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${DOC_CSS}</style></head><body><div class="bar"><button type="button" data-print>Imprimir o guardar PDF</button></div>
     <div class="hd"><img src="${LOGO.startsWith('data:') ? LOGO : location.origin + LOGO}" alt="Reyna's Superfoods"><div class="co"><b>${esc(rs)}</b>${dir.map(x => esc(x)).join('<br>')}${c.phone ? `<br>Cel: ${esc(c.phone)}` : ''}${mail ? `<br>${esc(mail)}` : ''}</div>
     <div class="box"><div class="r">${ruc ? 'RUC: ' + esc(ruc) : '&nbsp;'}</div><div class="t">${tipo}</div><div class="n">Nro. ${esc(numero)}</div></div></div>` };
 }
@@ -593,7 +611,7 @@ function printQuote(r){
     <div class="g2">${accs.length ? `<div class="cbox"><h4>Cuentas para el pago</h4><div><table>${accs.map(a => `<tr><td><b>${esc(a.bank)}</b></td><td>${esc(a.type)}</td><td>${esc(a.number)}${a.note ? ` <i>${esc(a.note)}</i>` : ''}</td></tr>`).join('')}</table></div></div>` : ''}
     <div class="cbox"><h4>Condiciones</h4><div>Validez de la oferta: ${r.valid_days != null ? r.valid_days + ' días' : 'hasta ' + until}<br>Pago: ${r.payment_type === 'credito' ? 'al crédito' : 'al contado'}<br>${c.seller ? 'Atendido por: ' + esc(c.seller) + (c.seller_email ? ' · ' + esc(c.seller_email) : '') : 'Precios sujetos a stock'}</div></div></div>
     <div class="foot">Gracias por su preferencia<br>Cotización sin valor tributario</div></body></html>`);
-  w.document.close();
+  w.document.close(); wirePrint(w);
 }
 /* ---------- Representación impresa de boletas, facturas y notas de crédito (diseño verde aprobado) ----------
    El documento oficial es el XML que Factus firma y envía a SUNAT; esto es su versión para imprimir o mandar en PDF.
@@ -617,7 +635,7 @@ async function printInvoice(inv){
     const val = it.value != null ? Number(it.value) : (g ? (Number(it.price) || 0) / 1.18 : Number(it.price) || 0);
     const d = Number(it.disc) || 0, vv = Math.round((val * qty - d) * 100) / 100; desc += d;
     if (kind === 'gravado') grav += vv; else if (kind === 'exonerado') exon += vv; else inaf += vv;
-    return `<tr><td class="c">${n + 1}</td><td class="c">${esc(it.code || '')}</td><td>${esc(String(it.name || '').toUpperCase())}</td><td class="r">${S2(qty)}</td><td class="c">${esc(it.unit || 'NIU')}</td><td class="r">${S2(g ? val * 1.18 : val)}</td><td class="r">${S2(val)}</td><td class="r">${S2(vv)}</td></tr>`;
+    return `<tr><td class="c">${n + 1}</td><td class="c">${esc(it.code || '')}</td><td>${esc(String(it.name || '').toUpperCase())}</td><td class="r">${S2(qty)}</td><td class="c">${esc(it.unit || 'NIU')}</td><td class="r">${S2(g ? val * 1.18 : val)}</td><td class="r">${V4(val)}</td><td class="r">${S2(vv)}</td></tr>`;
   });
   const op = ex.op || {}, G = op.gravadas ?? grav, E = op.exoneradas ?? exon, I = op.inafectas ?? inaf;
   const igv = inv.igv != null ? Number(inv.igv) : Math.round(G * 18) / 100;
@@ -652,7 +670,7 @@ async function printInvoice(inv){
     <div class="tot"><span>Op. Gravadas</span><b>${m(G)}</b><span>Op. Inafectas</span><b>${m(I)}</b><span>Op. Exoneradas</span><b>${m(E)}</b><span>Op. Gratuitas</span><b>${m(0)}</b><span>Total Descuentos</span><b>${m(desc)}</b><span>IGV (18 %)</span><b>${m(igv)}</b><span class="T">TOTAL</span><b class="TV">${m(inv.total)}</b></div></div>
     <div class="qrz">${qrImg ? `<img src="${qrImg}" alt="Código QR del comprobante">` : ''}<div>Representación impresa de la ${esc(TIPO[1])}<br>Consulte su comprobante en www.sunat.gob.pe${hash ? `<br><small>Resumen: ${esc(hash)}</small>` : ''}</div></div>
     </body></html>`);
-  w.document.close();
+  w.document.close(); wirePrint(w);
 }
 // 885.80 -> "OCHOCIENTOS OCHENTA Y CINCO CON 80/100 SOLES"
 function letras(n, cur){
@@ -744,6 +762,7 @@ async function renderQuo(){
         with_igv: gForm.igvOn.checked, discount: tt.discount, subtotal: tt.subtotal, igv: tt.igv, total: tt.total, notes: gForm.notes.value.trim() || null,
         contact: { email: gForm.email.value.trim(), phone: gForm.phone.value.trim(), seller: gForm.seller.value.trim(), seller_email: gForm.semail.value.trim(), customer_email: gForm.cmail.value.trim(), customer_phone: gForm.cphone.value.trim() } };
       const saved = r && !copy ? (await UPD('quotes', r.id, body))[0] : (await INS('quotes', body))[0];
+      if (!cl) rememberCustomer({ doc_type: body.customer_doc_type, doc_number: body.customer_doc, name: cname, phone: gForm.cphone.value, email: gForm.cmail.value });
       aMsg(`Listo: cotización ${saved?.code || ''} guardada.`); await load();
       if (saved) printQuote(saved);
       return true;
@@ -778,7 +797,7 @@ async function renderQuo(){
         const sub = r.subtotal ?? lineTotal(r.items), f = sub > 0 ? Math.max(0, 1 - (Number(r.discount) || 0) / sub) : 1;
         openBill({ code: r.code, customer_name: r.customer_name || '', cdt: r.customer_doc_type && r.customer_doc_type !== 'ninguno' ? r.customer_doc_type : (r.customer_doc_type || 'dni'), cdoc: r.customer_doc || '',
           doc: r.customer_doc_type === 'ruc' ? 'factura' : 'boleta', currency: r.currency || 'PEN', pago: r.payment_type,
-          items: r.items.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, pid: i.pid, value: r.with_igv === false ? Math.round(i.price * f / 1.18 * 100) / 100 : Math.round(i.price * f * 100) / 100, igv: 'gravado' })) });
+          items: r.items.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, pid: i.pid, value: r.with_igv === false ? Math.round(i.price * f / 1.18 * 1e6) / 1e6 : Math.round(i.price * f * 1e6) / 1e6, igv: 'gravado' })) });
         if (r.status === 'pendiente'){ await UPD('quotes', r.id, { status:'aceptada' }); r.status = 'aceptada'; draw(); }
         aMsg(`La cotización ${r.code} se copió a la ${r.customer_doc_type === 'ruc' ? 'factura' : 'boleta'}. Revisa y toca “Emitir”.`);
       }
@@ -834,11 +853,9 @@ async function renderCom(){
       <h3 class="sub">Productos comprados</h3>${linesHTML([], 'Costo c/u')}<p class="hint">Al guardar, sube el stock de los productos de tu inventario. Si la compra es en soles, también se actualiza su costo.</p>`, async () => {
       let ls; try { ls = readLines(); } catch (err) { return bad(err.message); }
       const sup = sups.find(s => String(s.id) === gForm.sid.value), ref = gForm.ref.value.trim() || null, cur = gForm.cur.value;
-      await INS('purchases', { supplier_id: sup ? sup.id : null, supplier_name: sup ? sup.name : null, doc_ref: ref, items: ls, total: lineTotal(ls), currency: cur, notes: gForm.notes.value.trim() || null });
-      for (const l of ls.filter(x => x.pid)){
-        await INS('stock_moves', { product_id: l.pid, qty: l.qty, kind:'compra', note: sup ? `Compra a ${sup.name}` : 'Compra', ref });
-        if (l.price > 0 && cur === 'PEN') await sb(`/rest/v1/products?id=eq.${l.pid}`, { method:'PATCH', auth:true, body:{ cost: l.price } });
-      }
+      // compra + stock + costo en un solo paso: si algo falla no queda nada a medias
+      await sb('/rest/v1/rpc/register_purchase', { method:'POST', auth:true, body:{ p: { supplier_id: sup ? sup.id : null, supplier_name: sup ? sup.name : null, doc_ref: ref,
+        items: ls, total: lineTotal(ls), currency: cur, notes: gForm.notes.value.trim() || null, note: sup ? `Compra a ${sup.name}` : 'Compra' } } });
       aMsg('Compra registrada: el stock ya se actualizó.'); await load(); return true;
     }, 'Guardar compra');
     gForm.cur.addEventListener('change', () => { gForm.querySelector('[data-gtotal]').dataset.cur = gForm.cur.value; gForm.querySelector('[data-glines]').dispatchEvent(new Event('input')); });
@@ -959,7 +976,7 @@ function printGuide(r){
     ${r.notes ? `<div class="obs" style="margin-top:12px"><b>Observaciones:</b><p>${esc(r.notes)}</p></div>` : ''}
     <div class="sig"><div>Remitente</div><div>Recibí conforme</div></div>
     <div class="foot">${r.status === 'emitida' ? 'Representación impresa de la GUÍA DE REMISIÓN ELECTRÓNICA REMITENTE<br>Consulte su comprobante en www.sunat.gob.pe' : 'Documento interno para acompañar la carga (aún no emitida ante SUNAT)'}</div></body></html>`);
-  w.document.close();
+  w.document.close(); wirePrint(w);
 }
 const GST = { borrador:['amber','Borrador','#E0A100'], pendiente:['amber','Enviada','#C98A00'], emitida:['green','Emitida','#2E8B57'], rechazada:['red','Con error','#C0392B'], anulada:['grey','Anulada','#9A9385'] };
 async function sendGuide(r){
@@ -1046,6 +1063,7 @@ async function renderGui(){
         driver_doc: tm === 'privado' && !m1l ? f('ddoc') : null, driver_license: tm === 'privado' && !m1l ? (f('lic') || '').toUpperCase() || null : null,
         carrier: tm === 'publico' ? f('carrier') : null, carrier_ruc: tm === 'publico' ? f('cruc') : null, carrier_mtc: tm === 'publico' ? f('mtc') : null, delivery_date: tm === 'publico' ? (gForm.ddate.value || null) : null, notes: f('notes') };
       const saved = r ? (await UPD('dispatch_guides', r.id, body))[0] : (await INS('dispatch_guides', body))[0];
+      rememberCustomer({ doc_type: body.customer_doc_type, doc_number: body.customer_doc, name: body.customer_name });
       aMsg('Guía guardada como borrador. Revisa y toca "Emitir en SUNAT".'); await load(); return true;
     }, 'Guardar borrador');
     gForm.m1l.addEventListener('change', () => { gForm.querySelector('[data-tveh]').hidden = gForm.m1l.checked; });
@@ -1140,7 +1158,7 @@ function printOrder(r){
     <div class="cbox"><h4>Facturar a</h4><div>${esc(H.rs)}${H.ruc ? '<br>RUC ' + esc(H.ruc) : ''}${c.seller ? '<br>Contacto: ' + esc(c.seller) : ''}</div></div></div>
     <div class="sig"><div>Elaborado por</div><div>Autorizado por</div></div>
     <div class="foot">Por favor indique el número ${esc(r.code)} en su factura y guía de remisión.</div></body></html>`);
-  w.document.close();
+  w.document.close(); wirePrint(w);
 }
 async function renderOc(){
   const box = $('#gv_oc'); let sel = 'todas', rows = [], sups = [];
@@ -1214,12 +1232,9 @@ async function renderOc(){
   const receive = async r => {
     if (!confirm(`¿Llegó la mercadería de ${r.code}? Se registrará la compra y subirá el stock de los productos de tu inventario.`)) return;
     const ref = prompt('N.° de factura o guía del proveedor (opcional):', '') || null;
-    const [pur] = await INS('purchases', { supplier_id: r.supplier_id, supplier_name: r.supplier_name, doc_ref: ref ? ref.trim().slice(0, 60) : r.code, items: r.items, total: r.total, currency: r.currency, notes: `Orden de compra ${r.code}` });
-    for (const l of (r.items || []).filter(x => x.pid)){
-      await INS('stock_moves', { product_id: l.pid, qty: l.qty, kind: 'compra', note: `Orden ${r.code} · ${r.supplier_name || ''}`.trim(), ref: ref || r.code });
-      if (l.price > 0 && r.currency === 'PEN'){ const cost = r.with_igv ? l.price : Math.round(l.price / 1.18 * 100) / 100; await sb(`/rest/v1/products?id=eq.${l.pid}`, { method:'PATCH', auth:true, body:{ cost } }); }
-    }
-    await UPD('purchase_orders', r.id, { status: 'recibida', purchase_id: pur?.id ?? null });
+    // compra + stock + costo + OC recibida en un solo paso en la base de datos: si se corta internet no queda a medias
+    // y si se toca dos veces la segunda se rechaza (no duplica el stock)
+    await sb('/rest/v1/rpc/receive_purchase_order', { method:'POST', auth:true, body:{ p_id: r.id, p_ref: ref ? ref.trim().slice(0, 60) : null } });
     aMsg(`${r.code} recibida: se registró la compra y el stock ya subió.`); await load();
   };
   box.querySelector('[data-gq]').addEventListener('input', draw);

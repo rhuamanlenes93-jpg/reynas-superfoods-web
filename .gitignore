@@ -6,3 +6,6 @@ Thumbs.db
 .supabase/
 .hallmark/
 *.log
+
+# Archivos que guarda la app de Claude (privados, no se publican)
+Claude outputs/

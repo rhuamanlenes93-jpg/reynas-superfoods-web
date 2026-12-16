@@ -274,7 +274,10 @@ let msgT;
 // Traduce los errores técnicos (base de datos, red, fotos) a algo que la dueña entienda y pueda corregir.
 function friendly(err){
   const m = String((err && err.message) || err || '');
+  // avisos escritos por la base de datos (candados de comprobantes, stock, compras): ya están en palabras claras
+  if (/^(Este comprobante|Esta guía|El número de|Un comprobante aceptado|El stock solo|Solo la administradora|La orden|No se encontró la orden|Agrega al menos)/.test(m)) return m;
   const rules = [
+    [/customers_doc_number_key/i, 'Ya tienes un cliente con ese documento en “Clientes”.'],
     [/failed to fetch|networkerror|load failed|network request failed/i, 'No hay conexión a internet. Revisa tu conexión y vuelve a intentarlo.'],
     [/jwt|expired|invalid token|refresh token|not authenticated|error 401/i, 'Tu sesión venció. Toca “Salir”, vuelve a entrar al panel y repite el cambio.'],
     [/row-level security|permission denied|error 403|42501/i, 'Tu cuenta no tiene permiso para hacer este cambio. Entra con la cuenta de administradora.'],
@@ -832,7 +835,7 @@ function renderBilling(){
     const isNc = i.doc_type === 'nota_credito', ref = i.extra?.ref;
     const num = i.number ? `${i.series}-${i.number}` : DOC_LAB[i.doc_type] + ' (sin número)';
     const hasNc = !isNc && aInvoices.some(x => x.doc_type === 'nota_credito' && x.extra?.ref?.id === i.id && x.status !== 'anulado');
-    return `<div class="tr${isNc ? ' is-nc' : ''}" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${DOC_LAB[i.doc_type]}${isNc && ref ? ' de ' + esc(ref.serie + '-' + ref.numero) : ''}${hasNc ? ' · con nota de crédito' : ''}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${isNc ? '− ' : ''}${i.currency === 'USD' ? 'US$ ' + Number(i.total).toFixed(2) : money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span></span><span class="aacts">${pdfBtn(i)}${!isNc && i.status === 'aceptado' && aRole !== 'staff' ? '<button class="btn ghost sm" type="button" data-iact="nc">Nota de crédito</button>' : ''}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button><button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>` : ''}</span></div>`;
+    return `<div class="tr${isNc ? ' is-nc' : ''}" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${DOC_LAB[i.doc_type]}${isNc && ref ? ' de ' + esc(ref.serie + '-' + ref.numero) : ''}${hasNc ? ' · con nota de crédito' : ''}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${isNc ? '− ' : ''}${i.currency === 'USD' ? 'US$ ' + Number(i.total).toFixed(2) : money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span></span><span class="aacts">${pdfBtn(i)}${!isNc && i.status === 'aceptado' && aRole !== 'staff' ? '<button class="btn ghost sm" type="button" data-iact="nc">Nota de crédito</button>' : ''}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button>${i.number ? '' : `<button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>`}` : ''}</span></div>`;
   }).join('')}</div>`;
 }
 $('#bCfg').addEventListener('submit', async e => {
@@ -853,6 +856,8 @@ $('#bList').addEventListener('click', async e => {
   const inv = aInvoices.find(i => String(i.id) === b.closest('[data-inv]').dataset.inv); if (!inv) return;
   if (b.dataset.iact === 'send') return sendInvoice(inv);
   if (b.dataset.iact === 'nc') return typeof openNC === 'function' ? openNC(inv) : null;
+  // con número ya reservado (pudo llegar a SUNAT) no se borra: se reintenta con el mismo número
+  if (b.dataset.iact === 'del' && inv.number) return aMsg(`${inv.series}-${inv.number} ya tiene número y no se puede borrar. Revisa en Phuyusoft si salió y toca “Emitir ahora” para reintentar.`, 'err');
   if (b.dataset.iact === 'del' && confirm('¿Borrar este borrador de comprobante?')){
     try { await sb(`/rest/v1/invoices?id=eq.${inv.id}`, { method:'DELETE', auth:true }); aInvoices = aInvoices.filter(i => i !== inv); renderBilling(); renderOrders(); }
     catch (err) { aMsg('No se pudo borrar. ' + friendly(err), 'err'); }

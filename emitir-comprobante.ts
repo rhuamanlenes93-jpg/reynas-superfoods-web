@@ -25,19 +25,26 @@ const allowed = (origin: string) =>
   /^https:\/\/([a-z0-9-]+\.)?reynasuperfoods\.pages\.dev$/.test(origin) ||
   /^https:\/\/(www\.)?reynassuperfoods\.com$/.test(origin) ||
   (Deno.env.get('SITE_ORIGINS') || '').split(',').map((s) => s.trim()).filter(Boolean).includes(origin);
-let cors: Record<string, string> = {};
 const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' } });
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' } });
+// Cabeceras CORS calculadas en cada petición (antes era una variable global que dos pedidos simultáneos podían mezclar)
+const corsFor = (origin: string): Record<string, string> => ({
+  'Access-Control-Allow-Origin': allowed(origin) ? origin : 'https://reynassuperfoods.com',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Vary': 'Origin',
+});
 
 Deno.serve(async (req) => {
+  let res: Response;
+  try { res = await handle(req); } catch (_e) { res = json({ ok: false, code: 'error', message: 'Error interno de la función.' }, 500); }
+  for (const [k, v] of Object.entries(corsFor(req.headers.get('Origin') || ''))) res.headers.set(k, v);
+  return res;
+});
+
+async function handle(req: Request): Promise<Response> {
   const origin = req.headers.get('Origin') || '';
-  cors = {
-    'Access-Control-Allow-Origin': allowed(origin) ? origin : 'https://reynassuperfoods.com',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Vary': 'Origin',
-  };
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  if (req.method === 'OPTIONS') return new Response('ok');
   if (origin && !allowed(origin)) return json({ ok: false, message: 'Origen no permitido' }, 403);
   if (req.method !== 'POST') return json({ ok: false, message: 'Método no permitido' }, 405);
 
@@ -85,13 +92,19 @@ Deno.serve(async (req) => {
 
   // 2b) Detracción, crédito y nota de crédito: Factus confirmó que los acepta (15/12/2026). Se guardan completos
   //     y se envían en cuanto lleguen sus ejemplos de formato (FORMATOS_LISTOS se activa al adaptarlos).
-  const FORMATOS_LISTOS = { detraccion: false, credito: false, nota_credito: false };
+  //     El descuento por ítem tampoco tiene formato confirmado (el ejemplo de Factus solo lo trae como dato impreso):
+  //     el panel lo resta del valor unitario; si llega uno separado, queda en espera en vez de emitirse mal.
+  const FORMATOS_LISTOS = { detraccion: false, credito: false, nota_credito: false, descuento: false };
+  // deno-lint-ignore no-explicit-any
+  const conDescuento = (inv.items || []).some((it: any) => Number(it.disc) > 0);
   const espera = (inv.extra?.detraccion?.on && !FORMATOS_LISTOS.detraccion) || (inv.extra?.pago?.tipo === 'credito' && !FORMATOS_LISTOS.credito)
-    || (inv.doc_type === 'nota_credito' && !FORMATOS_LISTOS.nota_credito);
+    || (inv.doc_type === 'nota_credito' && !FORMATOS_LISTOS.nota_credito) || (conDescuento && !FORMATOS_LISTOS.descuento);
   if (espera) {
     const msg = inv.doc_type === 'nota_credito'
       ? 'Nota de crédito guardada con todos sus datos. Se emitirá en cuanto Factus envíe el ejemplo de su formato.'
-      : 'Guardado con todos sus datos. La detracción y el crédito se emitirán en cuanto Factus envíe el ejemplo de su formato.';
+      : (inv.extra?.detraccion?.on || inv.extra?.pago?.tipo === 'credito')
+        ? 'Guardado con todos sus datos. La detracción y el crédito se emitirán en cuanto Factus envíe el ejemplo de su formato.'
+        : 'Tiene un descuento por ítem, que Factus aún no confirma cómo recibir. Bórralo y vuelve a hacerlo con el descuento restado del valor unitario.';
     await db.from('invoices').update({ message: msg }).eq('id', inv.id);
     return json({ ok: false, code: 'en_espera', message: msg });
   }
@@ -169,15 +182,19 @@ Deno.serve(async (req) => {
     }
     return json({ ok: true, invoice: saved });
   } catch (err) {
-    await db.from('invoices').update({ status: 'error', message: String(err).slice(0, 300) }).eq('id', inv.id);
-    return json({ ok: false, code: 'error', message: 'No se pudo conectar con el agente de facturación.' }, 502);
+    const aviso = `Factus no respondió a tiempo y no sabemos si ${series}-${number} llegó a SUNAT. Antes de reintentar, revisa en Phuyusoft si ya salió.`;
+    await db.from('invoices').update({ status: 'error', message: `${aviso} (${String(err).slice(0, 150)})` }).eq('id', inv.id);
+    return json({ ok: false, code: 'error', message: aviso }, 502);
   }
-});
+}
 
 // ---------------------------------------------------------------------------
 // Formato del agente Factus (Documento de Integración Técnico Funcional, cap. 4)
 // ---------------------------------------------------------------------------
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+// El valor unitario va con hasta 4 decimales, igual que el ejemplo oficial de Factus (precio-unitario 50.8475):
+// así un precio de S/ 50.00 con IGV no se convierte en S/ 49.99 al multiplicar por la cantidad.
+const r4 = (n: number) => Math.round((n + Number.EPSILON) * 10000) / 10000;
 
 // Afectación del IGV por ítem (catálogo 07 de SUNAT)
 // deno-lint-ignore no-explicit-any
@@ -213,7 +230,7 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
       'unidad-medida': UNITS.has(it.unit) ? it.unit : (it.kind === 'servicio' ? 'ZZ' : 'NIU'),
       'codigo-producto': String(it.id || it.code || `P${i + 1}`).slice(0, 30),
       descripcion: String(it.name || 'Producto').toUpperCase().slice(0, 250),
-      'precio-unitario': r2(unit),
+      'precio-unitario': r4(unit),
       'precio-venta': price,
       'tipo-precio': '01',
       'total-item': lineBase,
@@ -271,7 +288,7 @@ const PIPE_KEYS = new Set(['razon-social', 'direccion', 'descripcion', 'direccio
 const q = (v: string) => `'${String(v).replace(/'/g, "''")}'`;
 // deno-lint-ignore no-explicit-any
 function yamlValue(key: string, v: any, ind: string): string {
-  if (typeof v === 'number') return ' ' + (Number.isInteger(v) ? String(v) : String(r2(v)));
+  if (typeof v === 'number') return ' ' + (Number.isInteger(v) ? String(v) : String(r4(v)));
   if (typeof v === 'boolean') return ' ' + (v ? 'true' : 'false');
   const t = String(v ?? '').replace(/[\r\n]+/g, ' ');
   return PIPE_KEYS.has(key) ? ` |\n${ind}  ${q(t)}` : ' ' + q(t);

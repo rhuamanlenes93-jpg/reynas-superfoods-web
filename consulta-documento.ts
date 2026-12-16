@@ -8,9 +8,15 @@ const allowed = (origin: string) =>
   /^https:\/\/([a-z0-9-]+\.)?reynasuperfoods\.pages\.dev$/.test(origin) ||
   /^https:\/\/(www\.)?reynassuperfoods\.com$/.test(origin) ||
   (Deno.env.get('SITE_ORIGINS') || '').split(',').map((s) => s.trim()).filter(Boolean).includes(origin);
-let cors: Record<string, string> = {};
 const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' } });
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' } });
+// Cabeceras CORS calculadas en cada petición (antes era una variable global que dos pedidos simultáneos podían mezclar)
+const corsFor = (origin: string): Record<string, string> => ({
+  'Access-Control-Allow-Origin': allowed(origin) ? origin : 'https://reynassuperfoods.com',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Vary': 'Origin',
+});
 
 // dígito verificador del RUC (módulo 11)
 const rucOk = (r: string) => {
@@ -23,14 +29,15 @@ const rucOk = (r: string) => {
 const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
 
 Deno.serve(async (req) => {
+  let res: Response;
+  try { res = await handle(req); } catch (_e) { res = json({ ok: false, code: 'error', message: 'Error interno de la función.' }, 500); }
+  for (const [k, v] of Object.entries(corsFor(req.headers.get('Origin') || ''))) res.headers.set(k, v);
+  return res;
+});
+
+async function handle(req: Request): Promise<Response> {
   const origin = req.headers.get('Origin') || '';
-  cors = {
-    'Access-Control-Allow-Origin': allowed(origin) ? origin : 'https://reynassuperfoods.com',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Vary': 'Origin',
-  };
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  if (req.method === 'OPTIONS') return new Response('ok');
   if (origin && !allowed(origin)) return json({ ok: false, message: 'Origen no permitido' }, 403);
   if (req.method !== 'POST') return json({ ok: false, message: 'Método no permitido' }, 405);
 
@@ -84,4 +91,4 @@ Deno.serve(async (req) => {
   }
   const nombre = clean(d.full_name) || [d.first_name, d.first_last_name, d.second_last_name].map(clean).filter(Boolean).join(' ');
   return json({ ok: true, tipo, numero, nombre, direccion: '' });
-});
+}

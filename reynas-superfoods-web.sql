@@ -800,3 +800,129 @@ create table if not exists public.purchase_orders (
   purchase_id bigint references public.purchases(id) on delete set null);
 alter table public.purchase_orders enable row level security;
 create policy purchase_orders_admin on public.purchase_orders for all to authenticated using ((select private.is_admin())) with check ((select private.is_admin()));
+
+-- 27. Comprobantes y guías con número (aplicado 16/12/2026): no se borran ni cambian de número;
+--     un comprobante aceptado por SUNAT no cambia sus importes ni vuelve atrás (solo puede pasar a anulado).
+create or replace function private.guard_invoice() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.number is not null then
+      raise exception 'Este comprobante ya tiene número (%-%) y no se puede borrar. Si dio error, tócalo en “Emitir ahora” para reintentar con el mismo número.', old.series, old.number;
+    end if;
+    return old;
+  end if;
+  if old.number is not null and (new.number is distinct from old.number or new.series is distinct from old.series) then
+    raise exception 'El número de un comprobante (%-%) no se puede cambiar.', old.series, old.number;
+  end if;
+  if old.status = 'aceptado' then
+    if new.status not in ('aceptado', 'anulado') then
+      raise exception 'Un comprobante aceptado por SUNAT solo puede pasar a anulado.';
+    end if;
+    if new.items is distinct from old.items or new.total is distinct from old.total or new.subtotal is distinct from old.subtotal
+       or new.igv is distinct from old.igv or new.currency is distinct from old.currency or new.doc_type is distinct from old.doc_type
+       or new.customer_doc is distinct from old.customer_doc or new.customer_doc_type is distinct from old.customer_doc_type
+       or new.customer_name is distinct from old.customer_name then
+      raise exception 'Un comprobante aceptado por SUNAT no se puede modificar. Para corregirlo usa una nota de crédito.';
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists invoices_guard on public.invoices;
+create trigger invoices_guard before update or delete on public.invoices for each row execute function private.guard_invoice();
+
+create or replace function private.guard_guide() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.number is not null then
+      raise exception 'Esta guía ya tiene número (%-%) y no se puede borrar.', old.series, old.number;
+    end if;
+    return old;
+  end if;
+  if old.number is not null and (new.number is distinct from old.number or new.series is distinct from old.series) then
+    raise exception 'El número de una guía (%-%) no se puede cambiar.', old.series, old.number;
+  end if;
+  return new;
+end $$;
+drop trigger if exists dispatch_guides_guard on public.dispatch_guides;
+create trigger dispatch_guides_guard before update or delete on public.dispatch_guides for each row execute function private.guard_guide();
+revoke all on function private.guard_invoice() from public, anon, authenticated;
+revoke all on function private.guard_guide() from public, anon, authenticated;
+
+-- 28. Compras en un solo paso, stock solo con historial, clientes sin duplicados y vendedor sin borrar cotizaciones (aplicado 16/12/2026)
+-- (a) Sube el stock y guarda el costo de las líneas con producto del inventario
+create or replace function private.purchase_stock(p_items jsonb, p_currency text, p_note text, p_ref text, p_igv_included boolean)
+returns void language plpgsql security invoker set search_path = '' as $$
+declare it jsonb; q numeric; pr numeric;
+begin
+  for it in select * from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) loop
+    continue when coalesce(it->>'pid', '') !~ '^[0-9a-f-]{36}$';
+    continue when not exists (select 1 from public.products p where p.id = (it->>'pid')::uuid);
+    q := nullif(it->>'qty', '')::numeric;
+    continue when q is null or q <= 0;
+    insert into public.stock_moves (product_id, qty, kind, note, ref)
+    values ((it->>'pid')::uuid, q, 'compra', left(nullif(p_note, ''), 300), left(nullif(p_ref, ''), 60));
+    pr := nullif(it->>'price', '')::numeric;
+    if p_currency = 'PEN' and pr > 0 then
+      update public.products set cost = case when p_igv_included then round(pr / 1.18, 2) else round(pr, 2) end where id = (it->>'pid')::uuid;
+    end if;
+  end loop;
+end $$;
+
+-- (b) "Registrar compra" (Compras y gastos): compra + stock + costo, todo o nada
+create or replace function public.register_purchase(p jsonb)
+returns bigint language plpgsql security invoker set search_path = '' as $$
+declare pid bigint; cur text := coalesce(nullif(p->>'currency', ''), 'PEN');
+begin
+  if not private.is_admin() then raise exception 'Solo la administradora puede registrar compras.'; end if;
+  if jsonb_typeof(p->'items') is distinct from 'array' or jsonb_array_length(p->'items') = 0 then raise exception 'Agrega al menos un producto.'; end if;
+  insert into public.purchases (supplier_id, supplier_name, doc_ref, items, total, currency, notes)
+  values (nullif(p->>'supplier_id', '')::bigint, nullif(p->>'supplier_name', ''), left(nullif(btrim(coalesce(p->>'doc_ref', '')), ''), 60),
+          p->'items', coalesce(nullif(p->>'total', '')::numeric, 0), cur, nullif(p->>'notes', ''))
+  returning id into pid;
+  perform private.purchase_stock(p->'items', cur, coalesce(nullif(p->>'note', ''), 'Compra'), nullif(btrim(coalesce(p->>'doc_ref', '')), ''), false);
+  return pid;
+end $$;
+
+-- (c) "Recibir mercadería": compra + stock + costo + OC recibida, todo junto; una segunda vez se rechaza
+create or replace function public.receive_purchase_order(p_id bigint, p_ref text default null)
+returns bigint language plpgsql security invoker set search_path = '' as $$
+declare po public.purchase_orders%rowtype; pid bigint; ref text := left(nullif(btrim(coalesce(p_ref, '')), ''), 60);
+begin
+  if not private.is_admin() then raise exception 'Solo la administradora puede recibir mercadería.'; end if;
+  select * into po from public.purchase_orders where id = p_id for update;
+  if not found then raise exception 'No se encontró la orden de compra.'; end if;
+  if po.status not in ('pendiente', 'enviada') then raise exception 'La orden % ya está %: no se puede recibir otra vez.', po.code, po.status; end if;
+  insert into public.purchases (supplier_id, supplier_name, doc_ref, items, total, currency, notes)
+  values (po.supplier_id, po.supplier_name, coalesce(ref, po.code), po.items, po.total, po.currency, 'Orden de compra ' || po.code)
+  returning id into pid;
+  perform private.purchase_stock(po.items, po.currency, btrim('Orden ' || po.code || ' · ' || coalesce(po.supplier_name, '')), coalesce(ref, po.code), not po.with_igv);
+  update public.purchase_orders set status = 'recibida', purchase_id = pid where id = p_id;
+  return pid;
+end $$;
+revoke all on function private.purchase_stock(jsonb, text, text, text, boolean) from public, anon;
+revoke all on function public.register_purchase(jsonb) from public, anon;
+revoke all on function public.receive_purchase_order(bigint, text) from public, anon;
+grant execute on function private.purchase_stock(jsonb, text, text, text, boolean) to authenticated;
+grant execute on function public.register_purchase(jsonb) to authenticated;
+grant execute on function public.receive_purchase_order(bigint, text) to authenticated;
+
+-- (d) El stock solo cambia con stock_moves (entradas, salidas, ajustes, compras, ventas) para que siempre haya historial
+create or replace function private.guard_product_stock() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if new.stock is distinct from old.stock and pg_trigger_depth() < 2 and auth.uid() is not null then
+    raise exception 'El stock solo cambia con una entrada, salida o ajuste en Inventario (así queda el historial).';
+  end if;
+  return new;
+end $$;
+drop trigger if exists products_guard_stock on public.products;
+create trigger products_guard_stock before update on public.products for each row execute function private.guard_product_stock();
+revoke all on function private.guard_product_stock() from public, anon, authenticated;
+
+-- (e) El vendedor ve, crea y edita cotizaciones, pero no las borra (en el panel solo se anulan)
+drop policy if exists quotes_staff on public.quotes;
+create policy quotes_staff_read on public.quotes for select to authenticated using ((select private.is_staff()));
+create policy quotes_staff_insert on public.quotes for insert to authenticated with check ((select private.is_staff()));
+create policy quotes_staff_update on public.quotes for update to authenticated using ((select private.is_staff())) with check ((select private.is_staff()));
+
+-- (f) Un cliente por documento: el panel lo guarda solo al facturar, cotizar o hacer una guía
+alter table public.customers add constraint customers_doc_number_key unique (doc_number);
