@@ -393,7 +393,8 @@ async function factusPortalPdf(inv: any, billing: any): Promise<{ ok: boolean; p
 // Guía de remisión electrónica remitente (tipo 09), según los ejemplos YAML que envió Phuyusoft (15/12/2026)
 //   transporte público  -> modalidad-traslado '01' + transportista + fecha-entrega
 //   transporte privado  -> modalidad-traslado '02' + fecha-inicio + placa-vehiculo + conductores
-//   vehículo M1 o L     -> indicador SUNAT_Envio_IndicadorTrasladoVehiculoM1L, sin placa ni conductor
+//   vehículo M1 o L     -> indicador SUNAT_Envio_IndicadorTrasladoVehiculoM1L + solo la placa (sin conductor)
+//   motivos 02, 04 y 07 -> el destinatario es el mismo remitente; 02 y 07 llevan datos del proveedor (en espera de Factus)
 // La serie (T…) se configura en Facturación → Datos de la empresa (billing.serie_guia).
 // ---------------------------------------------------------------------------
 export const MOTIVOS_GRE: Record<string, string> = {
@@ -402,6 +403,9 @@ export const MOTIVOS_GRE: Record<string, string> = {
   'Otros': '13', 'Venta sujeta a confirmación del comprador': '14', 'Traslado de bienes para transformación': '17',
 };
 const DOC_ID: Record<string, string> = { dni: '1', ruc: '6', ce: '4' };
+// RS 123-2022 (anexo 12): con motivo 02, 04 o 07 el destinatario es el mismo remitente; con 02 o 07 se informa el proveedor
+export const MOTIVO_DEST_PROPIO = ['02', '04', '07'];
+export const MOTIVO_PROVEEDOR = ['02', '07'];
 const up = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim().toUpperCase();
 // "F002-00000123", "Factura E001-341", "B002-5" -> documento relacionado
 export function parseRelDoc(t: string, ruc: string) {
@@ -414,10 +418,14 @@ export function parseRelDoc(t: string, ruc: string) {
 // Revisa lo que SUNAT exige antes de gastar un número
 // deno-lint-ignore no-explicit-any
 export function validarGuia(g: any): string | null {
-  if (!MOTIVOS_GRE[g.reason]) return 'Elige el motivo del traslado.';
-  if (!g.customer_name || !DOC_ID[g.customer_doc_type] || !g.customer_doc) return 'Faltan los datos del destinatario (nombre y RUC o DNI).';
-  if (g.customer_doc_type === 'ruc' && !/^(10|15|16|17|20)\d{9}$/.test(g.customer_doc)) return 'El RUC del destinatario no es válido.';
-  if (g.customer_doc_type === 'dni' && !/^\d{8}$/.test(g.customer_doc)) return 'El DNI del destinatario tiene 8 números.';
+  const motivo = MOTIVOS_GRE[g.reason];
+  if (!motivo) return 'Elige el motivo del traslado.';
+  if (!MOTIVO_DEST_PROPIO.includes(motivo)) {
+    if (!g.customer_name || !DOC_ID[g.customer_doc_type] || !g.customer_doc) return 'Faltan los datos del destinatario (nombre y RUC o DNI).';
+    if (g.customer_doc_type === 'ruc' && !/^(10|15|16|17|20)\d{9}$/.test(g.customer_doc)) return 'El RUC del destinatario no es válido.';
+    if (g.customer_doc_type === 'dni' && !/^\d{8}$/.test(g.customer_doc)) return 'El DNI del destinatario tiene 8 números.';
+  }
+  if (MOTIVO_PROVEEDOR.includes(motivo) && (!g.supplier_name || !DOC_ID[g.supplier_doc_type] || !g.supplier_doc)) return 'Faltan los datos del proveedor (RUC y razón social).';
   if (!Array.isArray(g.items) || !g.items.length) return 'Agrega al menos un bien a trasladar.';
   if (!(Number(g.gross_weight) > 0)) return 'Escribe el peso bruto total.';
   if (!g.origin || !/^\d{6}$/.test(g.origin_ubigeo || '')) return 'Falta el punto de partida con su ubigeo (6 números).';
@@ -428,6 +436,8 @@ export function validarGuia(g: any): string | null {
     if (!/^[A-Z0-9]{6,8}$/.test(String(g.plate || '').toUpperCase().replace(/[^A-Z0-9]/g, ''))) return 'Escribe la placa del vehículo (6 letras y números, sin guion).';
     if (!/^\d{8}$/.test(g.driver_doc || '') || !g.driver || !g.driver_lastname) return 'Faltan los datos del conductor: DNI, nombres y apellidos.';
     if (!/^[A-Z0-9]{9,10}$/.test(String(g.driver_license || '').toUpperCase().replace(/[^A-Z0-9]/g, ''))) return 'La licencia de conducir tiene 9 o 10 letras y números (ej.: Q12345678).';
+  } else if (!/^[A-Z0-9]{6,8}$/.test(String(g.plate || '').toUpperCase().replace(/[^A-Z0-9]/g, ''))) {
+    return 'Escribe la placa del auto o la moto (SUNAT la pide también en vehículos M1 o L).';
   }
   return null;
 }
@@ -449,6 +459,9 @@ export function buildGuiaPayload(g: any, billing: any, now = new Date()) {
       tramo['placa-vehiculo'] = String(g.plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       tramo.conductores = [{ 'tipo-conductor': 'Principal', 'numero-documento': String(g.driver_doc), 'tipo-documento': '1',
         nombres: up(g.driver), apellidos: up(g.driver_lastname), 'numero-licencia': String(g.driver_license || '').toUpperCase().replace(/[^A-Z0-9]/g, '') }];
+    } else if (g.plate) {
+      // M1 o L: solo la placa (sin conductor), como en el portal de SUNAT
+      tramo['placa-vehiculo'] = String(g.plate).toUpperCase().replace(/[^A-Z0-9]/g, '');
     }
   }
   // deno-lint-ignore no-explicit-any
@@ -474,7 +487,9 @@ export function buildGuiaPayload(g: any, billing: any, now = new Date()) {
     'hora-emision': lima.slice(11, 19),
     observaciones: String(g.notes || '').replace(/[\r\n\t]+/g, ' ').slice(0, 250),
     emisor: { 'numero-documento': ruc, 'tipo-documento': '6', 'razon-social': up(billing.razon_social) },
-    cliente: { 'numero-documento': String(g.customer_doc), 'tipo-documento': DOC_ID[g.customer_doc_type] || '6', 'razon-social': up(g.customer_name) },
+    cliente: MOTIVO_DEST_PROPIO.includes(motivo)
+      ? { 'numero-documento': ruc, 'tipo-documento': '6', 'razon-social': up(billing.razon_social) }
+      : { 'numero-documento': String(g.customer_doc), 'tipo-documento': DOC_ID[g.customer_doc_type] || '6', 'razon-social': up(g.customer_name) },
     // deno-lint-ignore no-explicit-any
     items: (g.items || []).map((it: any, i: number) => ({
       id: i + 1, cantidad: Number(it.qty) || 1, 'unidad-medida': it.unit && /^[A-Z0-9]{2,3}$/.test(it.unit) ? it.unit : 'NIU',
@@ -505,6 +520,14 @@ async function emitirGuia(db: any, id: number, reintentar: boolean, base: string
   }
   const err = validarGuia(g);
   if (err) return json({ ok: false, code: 'datos', message: err });
+  // Datos del proveedor (motivos 02 Compra y 07 Recojo de bienes transformados): Factus aún no envía el ejemplo de cómo
+  // los recibe. No se adivina el formato: la guía queda guardada y se emite cuando llegue (FORMATOS_GUIA.proveedor = true).
+  const FORMATOS_GUIA = { proveedor: false };
+  if (MOTIVO_PROVEEDOR.includes(MOTIVOS_GRE[g.reason]) && !FORMATOS_GUIA.proveedor) {
+    const msg = 'Guardada con los datos del proveedor. Las guías de Compra y de Recojo de bienes transformados se emitirán cuando Factus confirme cómo recibe al proveedor; mientras tanto hazla en Phuyusoft o en SUNAT.';
+    await db.from('dispatch_guides').update({ message: msg }).eq('id', g.id);
+    return json({ ok: false, code: 'en_espera', message: msg });
+  }
   if (base === '/' && !s3) return json({ ok: false, code: 'sin_api', message: 'La facturación se activará cuando el agente Factus esté conectado.' });
   let number = g.number;
   if (!number) {

@@ -88,18 +88,21 @@ addEventListener('resize', sgHide);
 /* ---------- RUC / DNI → razón social y dirección (como en Phuyusoft) ----------
    Primero busca en tus clientes guardados; si no está, consulta SUNAT/RENIEC por la función "consulta-documento". */
 const docCache = {};
-async function lookupDoc(tipo, numero){
-  const k = tipo + numero; if (docCache[k]) return docCache[k];
+async function lookupDoc(tipo, numero, opt = {}){
+  const k = tipo + numero, hit = docCache[k];
+  if (hit && (!opt.ubigeo || tipo !== 'ruc' || hit.ubigeo || hit.fuente !== 'tus clientes')) return hit;
   try {
-    const [c] = await T('customers', `select=name,address&doc_number=eq.${encodeURIComponent(numero)}&limit=1`);
-    if (c?.name && (tipo !== 'ruc' || c.address)) return (docCache[k] = { ok: true, nombre: c.name, direccion: c.address || '', fuente: 'tus clientes' });
+    const [c] = await T('customers', `select=name,address,ubigeo&doc_number=eq.${encodeURIComponent(numero)}&limit=1`);
+    // si se necesita el ubigeo (punto de partida o llegada) y el cliente guardado no lo tiene, se consulta SUNAT
+    if (c?.name && (tipo !== 'ruc' || c.address) && (!opt.ubigeo || tipo !== 'ruc' || c.ubigeo)) return (docCache[k] = { ok: true, nombre: c.name, direccion: c.address || '', ubigeo: c.ubigeo || '', fuente: 'tus clientes' });
   } catch {}
   const r = await sb('/functions/v1/consulta-documento', { method:'POST', auth:true, body:{ tipo, numero } });
+  if (r?.ok && r.ubigeo && !/^\d{6}$/.test(r.ubigeo)) r.ubigeo = '';
   if (r?.ok) docCache[k] = { ...r, fuente: tipo === 'ruc' ? 'SUNAT' : 'RENIEC' };
   return r?.ok ? docCache[k] : r;
 }
-// typeOf(): 'ruc'|'dni'|otro · numEl, nameEl, addrEl (opcional), stEl (texto de ayuda)
-function wireDocLookup({ typeOf, numEl, nameEl, addrEl, stEl, onFill }){
+// typeOf(): 'ruc'|'dni'|otro · numEl, nameEl (opcional), addrEl (opcional), ubiEl (opcional: ubigeo), stEl (texto de ayuda)
+function wireDocLookup({ typeOf, numEl, nameEl, addrEl, ubiEl, stEl, onFill, needUbigeo }){
   let last = '';
   const run = async () => {
     const tipo = typeOf(), n = numEl.value.replace(/\D/g, '');
@@ -107,18 +110,19 @@ function wireDocLookup({ typeOf, numEl, nameEl, addrEl, stEl, onFill }){
     if (!full || n === last) return; last = n;
     stEl.textContent = 'Buscando…'; stEl.className = 'doc-st';
     try {
-      const r = await lookupDoc(tipo, n);
+      const r = await lookupDoc(tipo, n, { ubigeo: !!ubiEl || !!needUbigeo });
       if (numEl.value.replace(/\D/g, '') !== n) return;
       if (!r?.ok){ stEl.textContent = r?.message || 'No se encontró: escríbelo a mano.'; stEl.className = 'doc-st warn'; last = r?.code === 'caido' ? '' : n; return; }
-      if (r.nombre) nameEl.value = r.nombre;
-      if (addrEl && r.direccion) addrEl.value = r.direccion;
+      if (nameEl && r.nombre) nameEl.value = r.nombre;
+      if (addrEl && r.direccion){ addrEl.value = r.direccion; delete addrEl.dataset.auto; }
+      if (ubiEl && r.ubigeo){ ubiEl.value = r.ubigeo; delete ubiEl.dataset.auto; }
       const est = r.estado && !/^activo$/i.test(r.estado) ? ` · Ojo: SUNAT lo muestra ${r.estado}` : (r.condicion && !/^habido$/i.test(r.condicion) ? ` · Ojo: condición ${r.condicion}` : '');
       stEl.textContent = `Datos traídos de ${r.fuente}${est}. Revísalos.`; stEl.className = 'doc-st ' + (est ? 'warn' : 'ok');
       onFill?.(r);
     } catch (err) { stEl.textContent = 'No se pudo buscar ahora: escríbelo a mano.'; stEl.className = 'doc-st warn'; last = ''; }
   };
   numEl.addEventListener('input', run); numEl.addEventListener('change', run);
-  if (numEl.value) setTimeout(() => { if (!nameEl.value) run(); else last = numEl.value.replace(/\D/g, ''); }, 0);
+  if (numEl.value) setTimeout(() => { if (nameEl && !nameEl.value) run(); else last = numEl.value.replace(/\D/g, ''); }, 0);
 }
 window.rsfDoc = { lookup: lookupDoc, wire: wireDocLookup };
 // Guarda al cliente en "Clientes" la primera vez que se le factura, cotiza o hace una guía:
@@ -130,6 +134,7 @@ async function rememberCustomer(c){
     const row = { doc_type: c.doc_type, doc_number: doc, name: name.slice(0, 200) };
     const opt = (k, max) => { const v = String(c?.[k] || '').trim(); if (v) row[k] = v.slice(0, max); };
     opt('address', 300); opt('phone', 30); opt('email', 120);
+    if (/^\d{6}$/.test(String(c?.ubigeo || ''))) row.ubigeo = c.ubigeo;
     await sb('/rest/v1/customers?on_conflict=doc_number', { method:'POST', auth:true, prefer:'resolution=ignore-duplicates,return=minimal', body: row });
   } catch {}
 }
@@ -377,14 +382,14 @@ async function renderSimple(key){
 const UNITS = [['NIU','Unidad','UND'],['KGM','Kilogramo','KG'],['SA','Saco','SACO'],['BX','Caja','CAJA'],['TNE','Tonelada','TN'],['BG','Bolsa','BOLSA'],['PK','Paquete','PAQ'],['ZZ','Servicio','SERV']];
 const uShort = c => (UNITS.find(u => u[0] === c) || [, , 'UND'])[2];
 const uOpts = sel => UNITS.map(([c, t]) => `<option value="${c}"${(sel || 'NIU') === c ? ' selected' : ''}>${t}</option>`).join('');
-function linesHTML(items, priceLabel = 'Precio c/u', cur = 'PEN'){
-  return `<div class="g-lines" data-glines><div class="g-ln g-lh"><span>Producto o servicio</span><span>Unidad</span><span>Cant.</span><span>${priceLabel}</span><span>Importe</span><span></span></div>
+function linesHTML(items, priceLabel = 'Precio c/u', cur = 'PEN', noPrice = false){
+  return `<div class="g-lines${noPrice ? ' np' : ''}" data-glines><div class="g-ln g-lh"><span>Producto o servicio</span><span>Unidad</span><span>Cant.</span><span>${priceLabel}</span><span>Importe</span><span></span></div>
     ${(items.length ? items : [{}]).map(lineHTML).join('')}</div>
     <button class="btn ghost sm" type="button" data-gadd>${ico('plus')}Agregar línea</button>
-    <p class="hint">Escribe una palabra (por ejemplo <b>lúcuma</b> o <b>maca roja</b>) y elige de la lista: el nombre, la unidad y el precio se llenan solos y los puedes cambiar.</p>
-    <div class="g-total">Total: <b data-gtotal data-cur="${esc(cur)}">S/ 0.00</b></div>`;
+    <p class="hint">Escribe una palabra (por ejemplo <b>lúcuma</b> o <b>maca roja</b>) y elige de la lista: el nombre, la unidad${noPrice ? '' : ' y el precio'} se llenan solos y los puedes cambiar.</p>
+    <div class="g-total"${noPrice ? ' hidden' : ''}>Total: <b data-gtotal data-cur="${esc(cur)}">S/ 0.00</b></div>`;
 }
-const lineHTML = (l = {}) => `<div class="g-ln" data-pid="${esc(l.pid || '')}"><input class="a-in" data-l="name" value=""${esc(l.name || '')}" placeholder="Ej.: Harina de lúcuma (saco x 25 kg)" maxlength="250" aria-label="Producto o servicio">
+const lineHTML = (l = {}) => `<div class="g-ln" data-pid="${esc(l.pid || '')}"><input class="a-in" data-l="name" value="${esc(l.name || '')}" placeholder="Ej.: Harina de lúcuma (saco x 25 kg)" maxlength="250" aria-label="Producto o servicio">
   <select class="a-in" data-l="unit" aria-label="Unidad">${uOpts(l.unit)}</select>
   <input class="a-in" data-l="qty" inputmode="decimal" value="${esc(l.qty ?? 1)}" aria-label="Cantidad">
   <input class="a-in" data-l="price" inputmode="decimal" value="${l.price != null && l.price !== '' ? esc(S2(Number(l.price))) : ''}" placeholder="0.00" aria-label="Precio">
@@ -580,11 +585,14 @@ const DOC_CSS = `:root{--a:#2F6B35;--b:#3E8A43;--soft:#EAF4E4;--ink:#1F2A21;--mu
   *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .qrz{display:flex;justify-content:flex-end;align-items:center;gap:14px;margin-top:22px;text-align:right;color:#555;font-size:10.5px;line-height:1.6}.qrz img{width:110px;height:110px;border:1.4px solid var(--line);border-radius:8px;padding:4px}.qrz small{color:#888}
   @media print{.bar{display:none}body{padding:14px 0 0}body::before{top:0}@page{size:A4;margin:12mm}}`;
-function docHead(title, tipo, numero){
+function docHead(title, tipo, numero, over = {}){
   const e = typeof empresa === 'object' && empresa ? empresa : {}, b = typeof billing === 'object' && billing ? billing : {};
   const rs = b.razon_social || e.razon_social || "REYNA'S SUPERFOODS S.A.C.", ruc = b.ruc || e.ruc || '';
   const dir = b.direccion ? [b.direccion, [b.distrito, b.provincia, b.departamento].filter(Boolean).join(' - ')].filter(Boolean) : [e.direccion || ''];
-  const c = qDefaults(), mail = c.email || e.correo || '';
+  const c = qDefaults();
+  for (const k of ['email', 'phone']) if (String(over[k] || '').trim()) c[k] = String(over[k]).trim();
+  const mail = c.email || e.correo || '', pd = String(c.phone || '').replace(/\D/g, '');
+  if (/^9\d{8}$/.test(pd)) c.phone = pd.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3');
   const wa = String(window.REYNAS?.whatsapp || '').replace(/^51/, ''); if (!c.phone && /^9\d{8}$/.test(wa)) c.phone = wa.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3');
   return { rs, ruc, html: `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${DOC_CSS}</style></head><body><div class="bar"><button type="button" data-print>Imprimir o guardar PDF</button></div>
     <div class="hd"><img src="${LOGO.startsWith('data:') ? LOGO : location.origin + LOGO}" alt="Reyna's Superfoods"><div class="co"><b>${esc(rs)}</b>${dir.map(x => esc(x)).join('<br>')}${c.phone ? `<br>Cel: ${esc(c.phone)}` : ''}${mail ? `<br>${esc(mail)}` : ''}</div>
@@ -595,7 +603,7 @@ function printQuote(r){
   const c = { ...qDefaults(), ...(r.contact || {}) }, sym = CUR[r.currency] || 'S/', m = v => `${sym} ${S2(Number(v) || 0)}`;
   const accs = (QSET?.accounts || []);
   const sub = r.subtotal ?? lineTotal(r.items), disc = Number(r.discount) || 0, igv = r.igv ?? 0;
-  const H = docHead(`Cotización ${r.code}`, 'COTIZACIÓN', r.code);
+  const H = docHead(`Cotización ${r.code}`, 'COTIZACIÓN', r.code, { email: c.email, phone: c.phone });
   const until = r.valid_until ? fDate(r.valid_until) : (r.valid_days != null ? fDate(new Date(new Date(r.created_at || Date.now()).getTime() + r.valid_days * 864e5)) : '-');
   const kvs = (rows, cls = '') => `<div class="kv ${cls}">${rows.filter(x => x[1]).map(([k, v]) => `<span>${esc(k)}</span><div>: ${esc(v)}</div>`).join('')}</div>`;
   const docL = DOCS[r.customer_doc_type] && r.customer_doc_type !== 'ninguno' ? DOCS[r.customer_doc_type] : 'Documento';
@@ -967,10 +975,11 @@ function printGuide(r){
   w.document.write(H.html + `
     <div class="g2"><div class="cbox"><h4>Datos del traslado</h4><div>${kv([['Fecha de emisión', fDate(r.issued_at || r.created_at || new Date())], ['Fecha de inicio del traslado', fDate(r.date)], ['Motivo', String(r.reason || '').toUpperCase()], ['Peso bruto total', r.gross_weight != null ? `${S2(Number(r.gross_weight))} ${r.weight_unit === 'TNE' ? 'TNE' : 'KGM'}` : ''], ['Bultos', r.packages], ['Documento relacionado', r.related_doc]])}</div></div>
     <div class="cbox"><h4>Destinatario</h4><div>${kv([['Razón social', String(r.customer_name || '').toUpperCase()], [DOCS[r.customer_doc_type] || 'Documento', r.customer_doc]])}</div></div>
-    <div class="cbox"><h4>Punto de partida</h4><div>${esc(String(r.origin || '').toUpperCase())}${r.origin_ubigeo ? `<br><i>Ubigeo:</i> ${esc(r.origin_ubigeo)}` : ''}</div></div>
+    ${r.supplier_name ? `<div class="cbox"><h4>Proveedor</h4><div>${kv([['Razón social', String(r.supplier_name).toUpperCase()], [DOCS[r.supplier_doc_type] || 'Documento', r.supplier_doc]])}</div></div>` : ''}
+    <div class="cbox"><h4>Punto de partida</h4><div>${esc(String(r.origin || '').toUpperCase())}${r.origin_ruc ? `<br><i>RUC:</i> ${esc(r.origin_ruc)}` : ''}${r.origin_ubigeo ? `<br><i>Ubigeo:</i> ${esc(r.origin_ubigeo)}` : ''}</div></div>
     <div class="cbox"><h4>Punto de llegada</h4><div>${esc(String(r.destination || '').toUpperCase())}${r.destination_ubigeo ? `<br><i>Ubigeo:</i> ${esc(r.destination_ubigeo)}` : ''}</div></div></div>
     <div class="cbox" style="margin-top:14px"><h4>Transporte ${pub ? 'público' : 'privado'}</h4><div>${pub ? kv([['Agencia', String(r.carrier || '').toUpperCase()], ['RUC', r.carrier_ruc], ['Registro MTC', r.carrier_mtc], ['Entrega a la agencia', r.delivery_date ? fDate(r.delivery_date) : '']]).replace(/<br>/g, ' &nbsp;&nbsp; ')
-      : r.m1l ? 'Vehículo categoría M1 o L (auto pequeño o moto)' : kv([['Placa', r.plate], ['Conductor', [r.driver, r.driver_lastname].filter(Boolean).join(' ').toUpperCase()], ['DNI', r.driver_doc], ['Licencia', r.driver_license]]).replace(/<br>/g, ' &nbsp;&nbsp; ')}</div></div>
+      : r.m1l ? 'Vehículo categoría M1 o L (auto pequeño o moto)' + (r.plate ? ` &nbsp;&nbsp; <i>Placa:</i> ${esc(r.plate)}` : '') : kv([['Placa', r.plate], ['Conductor', [r.driver, r.driver_lastname].filter(Boolean).join(' ').toUpperCase()], ['DNI', r.driver_doc], ['Licencia', r.driver_license]]).replace(/<br>/g, ' &nbsp;&nbsp; ')}</div></div>
     <table class="it"><tr><th>Ítem</th><th>Descripción</th><th>Cantidad</th><th>U.M.</th></tr>
     ${items.map((i, n) => `<tr${n === items.length - 1 && fill ? ' class="f"' : ''}><td class="c">${n + 1}</td><td>${esc(String(i.name || '').toUpperCase())}</td><td class="r">${S2(Number(i.qty) || 0)}</td><td class="c">${esc(i.unit || 'NIU')}</td></tr>`).join('')}</table>
     ${r.notes ? `<div class="obs" style="margin-top:12px"><b>Observaciones:</b><p>${esc(r.notes)}</p></div>` : ''}
@@ -1008,70 +1017,119 @@ async function renderGui(){
   };
   const load = async () => { try { [rows, clients] = await Promise.all([T('dispatch_guides', 'select=*&order=created_at.desc&limit=1000'), T('customers', 'select=id,name,doc_type,doc_number,address&order=name.asc'), loadProds(), loadBranches()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
   const MOTIVOS = ['Venta','Compra','Venta con entrega a terceros','Traslado entre establecimientos de la misma empresa','Consignación','Devolución','Venta sujeta a confirmación del comprador','Traslado de bienes para transformación','Recojo de bienes transformados','Exportación','Importación','Otros'];
+  // Reglas de SUNAT (RS 123-2022, anexo 12): con motivo 02, 04 o 07 el destinatario es el mismo remitente,
+  // y con 02 (Compra) o 07 (Recojo de bienes transformados) se informan los datos del proveedor.
+  const SELF_DEST = ['Compra', 'Traslado entre establecimientos de la misma empresa', 'Recojo de bienes transformados'];
+  const WITH_SUP = ['Compra', 'Recojo de bienes transformados'];
   const open = r => {
     const e = typeof empresa === 'object' && empresa ? empresa : {}, bl = typeof billing === 'object' && billing ? billing : {};
     const main = BRANCHES.find(x => x.is_main) || BRANCHES[0];
+    // tu dirección (sucursal principal o domicilio fiscal) con su ubigeo, y tu razón social y RUC
+    const myAddr = main?.address || (bl.direccion ? [bl.direccion, [bl.distrito, bl.provincia, bl.departamento].filter(Boolean).join(' - ')].filter(Boolean).join(' ') : (e.direccion || ''));
+    const myUbi = main?.ubigeo || bl.ubigeo || '';
+    const myName = bl.razon_social || e.razon_social || "REYNA'S SUPERFOODS S.A.C.", myRuc = bl.ruc || e.ruc || '';
     const pub = r?.transport_mode === 'publico';
     drawer(r ? `Editar ${r.code}` : 'Nueva guía de remisión', `
       <ol class="g-steps"><li>Motivo</li><li>Destinatario</li><li>Bienes</li><li>Partida y llegada</li><li>Transporte</li></ol>
       <h3 class="sub">1. Datos del traslado</h3><div class="grid2">
       <label class="af">Motivo del traslado<select class="a-in" name="reason">${MOTIVOS.map(m => `<option${(r?.reason || 'Venta') === m ? ' selected' : ''}>${m}</option>`).join('')}</select></label>
       <label class="af">Fecha de inicio del traslado<input class="a-in" name="date" type="date" value="${r?.date || today()}"></label>
-      <label class="af span2">Documento relacionado<input class="a-in" name="rel" maxlength="60" value="${esc(r?.related_doc || '')}" placeholder="Ej.: F002-00000123"><small>La factura o boleta de la venta (serie y número). Si no hay, déjalo vacío.</small></label></div>
-      <h3 class="sub">2. Destinatario</h3><datalist id="gCliList2">${clients.map(c => `<option value="${esc(c.name)}">${esc(c.doc_number || '')}</option>`).join('')}</datalist><div class="grid2">
+      <label class="af span2">Documento relacionado (opcional)<input class="a-in" name="rel" maxlength="60" value="${esc(r?.related_doc || '')}" placeholder="Ej.: F002-00000123"><small>La factura o boleta de la venta (serie y número). Si no hay, déjalo vacío.</small></label></div>
+      <h3 class="sub">2. Destinatario</h3><p class="hint" data-gself hidden>Con este motivo SUNAT pone como destinatario a <b>tu propia empresa</b>: se llena solo.</p>
+      <datalist id="gCliList2">${clients.map(c => `<option value="${esc(c.name)}">${esc(c.doc_number || '')}</option>`).join('')}</datalist><div class="grid2">
       <label class="af span2">Nombre o razón social<input class="a-in" name="cname" list="gCliList2" maxlength="200" value="${esc(r?.customer_name || '')}" placeholder="Escríbelo o elige uno de tus clientes"></label>
       <label class="af">Documento<select class="a-in" name="cdt">${['ruc','dni','ce'].map(k => `<option value="${k}"${(r?.customer_doc_type || 'ruc') === k ? ' selected' : ''}>${DOCS[k]}</option>`).join('')}</select></label>
-      <label class="af">Número<input class="a-in" name="cdoc" maxlength="15" value="${esc(r?.customer_doc || '')}"><small class="doc-st" data-gdst>Con RUC o DNI completo se llena solo el nombre.</small></label></div>
-      <h3 class="sub">3. Bienes a trasladar</h3>${linesHTML(r?.items || [], 'Precio ref.')}
-      <div class="grid2"><label class="af">Peso bruto total<input class="a-in" name="gw" inputmode="decimal" value="${r?.gross_weight ?? ''}" placeholder="Ej.: 200"></label>
+      <label class="af">Número<input class="a-in" name="cdoc" maxlength="15" inputmode="numeric" value="${esc(r?.customer_doc || '')}"><small class="doc-st" data-gdst>Con el RUC o DNI completo se llenan solos el nombre y el punto de llegada.</small></label></div>
+      <div data-gsup hidden><h3 class="sub">Datos del proveedor</h3><p class="hint">Quien te vende o te maquila (por ejemplo, la planta que hizo tu harina). Con su RUC se llenan solos su nombre y el punto de partida.</p><div class="grid2">
+      <label class="af">Documento<select class="a-in" name="sdt"><option value="ruc"${(r?.supplier_doc_type || 'ruc') === 'ruc' ? ' selected' : ''}>RUC</option><option value="dni"${r?.supplier_doc_type === 'dni' ? ' selected' : ''}>DNI</option></select></label>
+      <label class="af">Número<input class="a-in" name="sdoc" maxlength="11" inputmode="numeric" value="${esc(r?.supplier_doc || '')}"><small class="doc-st" data-gsst>Escribe el RUC completo (11 números).</small></label>
+      <label class="af span2">Nombre o razón social del proveedor<input class="a-in" name="sname" maxlength="200" value="${esc(r?.supplier_name || '')}"></label></div></div>
+      <h3 class="sub">3. Bienes a trasladar</h3>${linesHTML(r?.items || [], 'Precio ref.', 'PEN', true)}
+      <div class="grid2"><label class="af">Peso bruto total<input class="a-in" name="gw" inputmode="decimal" value="${r?.gross_weight ?? ''}" placeholder="Ej.: 329"></label>
       <label class="af">Unidad del peso<select class="a-in" name="wu"><option value="KGM"${(r?.weight_unit || 'KGM') === 'KGM' ? ' selected' : ''}>Kilogramos</option><option value="TNE"${r?.weight_unit === 'TNE' ? ' selected' : ''}>Toneladas</option></select></label>
-      <label class="af">N.° de bultos (opcional)<input class="a-in" name="pk" inputmode="numeric" value="${r?.packages ?? ''}" placeholder="Ej.: 8"></label></div>
+      <label class="af">N.° de bultos (opcional)<input class="a-in" name="pk" inputmode="numeric" value="${r?.packages ?? ''}" placeholder="Ej.: 13"></label></div>
       <h3 class="sub">4. Punto de partida y de llegada</h3><div class="grid2">
-      <label class="af span2">Punto de partida<input class="a-in" name="origin" maxlength="300" value="${esc(r?.origin || main?.address || bl.direccion || e.direccion || '')}">${BRANCHES.length > 1 ? `<small>Sucursales: ${BRANCHES.map(x => `<button type="button" class="lnk" data-gbr="${x.id}">${esc(x.name)}</button>`).join(' · ')}</small>` : ''}</label>
-      <label class="af">Ubigeo de partida<input class="a-in" name="oubi" maxlength="6" inputmode="numeric" value="${esc(r?.origin_ubigeo || main?.ubigeo || '')}" placeholder="Ej.: 150133"><small>6 números (San Juan de Miraflores = 150133).</small></label><span></span>
-      <label class="af span2">Punto de llegada<input class="a-in" name="dest" maxlength="300" value="${esc(r?.destination || '')}" placeholder="Dirección del cliente u otra"></label>
+      <label class="af">RUC del punto de partida<input class="a-in" name="oruc" maxlength="11" inputmode="numeric" value="${esc(r?.origin_ruc || '')}" placeholder="Opcional"><small class="doc-st" data-gost>Escribe el RUC y se llenan solos la dirección y el ubigeo.</small></label>
+      <label class="af">Ubigeo de partida<input class="a-in" name="oubi" maxlength="6" inputmode="numeric" value="${esc(r?.origin_ubigeo || '')}" placeholder="Ej.: 150133"><small>6 números (San Juan de Miraflores = 150133).</small></label>
+      <label class="af span2">Dirección del punto de partida<input class="a-in" name="origin" maxlength="300" value="${esc(r?.origin || '')}">${BRANCHES.length > 1 ? `<small>Tus locales: ${BRANCHES.map(x => `<button type="button" class="lnk" data-gbr="${x.id}">${esc(x.name)}</button>`).join(' · ')}</small>` : ''}</label>
+      <label class="af">RUC del punto de llegada<input class="a-in" name="druc" maxlength="11" inputmode="numeric" placeholder="Opcional"><small class="doc-st" data-gdlst>Escribe el RUC y se llenan solos la dirección y el ubigeo.</small></label>
       <label class="af">Ubigeo de llegada<input class="a-in" name="dubi" maxlength="6" inputmode="numeric" value="${esc(r?.destination_ubigeo || '')}" placeholder="Ej.: 150114"></label>
+      <label class="af span2">Dirección del punto de llegada<input class="a-in" name="dest" maxlength="300" value="${esc(r?.destination || '')}" placeholder="Dirección del cliente u otra"></label>
       <label class="af" data-gest${r?.reason === 'Traslado entre establecimientos de la misma empresa' ? '' : ' hidden'}>Código SUNAT del local de llegada<input class="a-in" name="dest_est" data-x maxlength="4" inputmode="numeric" value="${esc(r?.dest_establishment || '')}" placeholder="0001"><small>El código de anexo del local en tu ficha RUC.</small></label></div>
       <h3 class="sub">5. Transporte</h3>
       <div class="seg g-seg" role="radiogroup" aria-label="Modalidad de traslado"><label><input type="radio" name="tm" value="privado"${pub ? '' : ' checked'}><span>Transporte privado<small>Con tu vehículo o uno contratado sin agencia</small></span></label><label><input type="radio" name="tm" value="publico"${pub ? ' checked' : ''}><span>Transporte público<small>Por agencia (por ejemplo, a provincia)</small></span></label></div>
-      <div data-tpriv${pub ? ' hidden' : ''}><label class="g-chk"><input type="checkbox" name="m1l"${r?.m1l ? ' checked' : ''}> Es un auto pequeño o una moto (vehículo categoría M1 o L): no se ponen placa ni conductor</label>
-      <div class="grid2" data-tveh${r?.m1l ? ' hidden' : ''}>
-      <label class="af">Placa del vehículo<input class="a-in" name="plate" maxlength="10" value="${esc(r?.plate || '')}" placeholder="ABC123"></label>
+      <div data-tpriv${pub ? ' hidden' : ''}><label class="g-chk"><input type="checkbox" name="m1l"${r?.m1l ? ' checked' : ''}> Es un auto pequeño o una moto (vehículo categoría M1 o L): solo se pone la placa</label>
+      <div class="grid2"><label class="af">Placa del vehículo<input class="a-in" name="plate" maxlength="10" value="${esc(r?.plate || '')}" placeholder="ABC123"></label><span></span></div>
+      <div class="grid2" data-tcond${r?.m1l ? ' hidden' : ''}>
       <label class="af">DNI del conductor<input class="a-in" name="ddoc" maxlength="8" inputmode="numeric" value="${esc(r?.driver_doc || '')}"></label>
+      <label class="af">Licencia de conducir<input class="a-in" name="lic" maxlength="10" value="${esc(r?.driver_license || '')}" placeholder="Q12345678"></label>
       <label class="af">Nombres del conductor<input class="a-in" name="driver" maxlength="120" value="${esc(r?.driver || '')}"></label>
-      <label class="af">Apellidos del conductor<input class="a-in" name="dln" maxlength="120" value="${esc(r?.driver_lastname || '')}"></label>
-      <label class="af">Licencia de conducir<input class="a-in" name="lic" maxlength="10" value="${esc(r?.driver_license || '')}" placeholder="Q12345678"></label></div></div>
+      <label class="af">Apellidos del conductor<input class="a-in" name="dln" maxlength="120" value="${esc(r?.driver_lastname || '')}"></label></div></div>
       <div class="grid2" data-tpub${pub ? '' : ' hidden'}>
-      <label class="af">RUC de la agencia<input class="a-in" name="cruc" maxlength="11" inputmode="numeric" value="${esc(r?.carrier_ruc || '')}"></label>
+      <label class="af">RUC de la agencia<input class="a-in" name="cruc" maxlength="11" inputmode="numeric" value="${esc(r?.carrier_ruc || '')}"><small class="doc-st" data-gcst>Con el RUC completo se llena solo el nombre.</small></label>
       <label class="af">Razón social de la agencia<input class="a-in" name="carrier" maxlength="200" value="${esc(r?.carrier || '')}" placeholder="Ej.: Transportes Mar del Sur"></label>
       <label class="af">N.° de registro MTC (opcional)<input class="a-in" name="mtc" maxlength="20" value="${esc(r?.carrier_mtc || '')}"></label>
       <label class="af">Fecha de entrega a la agencia<input class="a-in" name="ddate" type="date" value="${r?.delivery_date || ''}"></label></div>
-      <label class="af">Observaciones<input class="a-in" name="notes" maxlength="500" value="${esc(r?.notes || '')}"></label>`, async () => {
+      <label class="af">Observaciones (opcional)<textarea class="a-in" name="notes" rows="2" maxlength="500" placeholder="Ej.: harina maquilada, 13 sacos de 25 kg">${esc(r?.notes || '')}</textarea></label>`, async () => {
       let ls; try { ls = readLines(); } catch (err) { return bad(err.message); }
       const tm = gForm.querySelector('[name=tm]:checked').value, f = k => gForm[k].value.trim() || null;
-      if (!f('cname')) return bad('Escribe el destinatario.');
-      if (gForm.cdt.value === 'ruc' && f('cdoc') && !/^(10|20)\d{9}$/.test(f('cdoc'))) return bad('El RUC del destinatario tiene 11 números.');
+      const reason = gForm.reason.value, self = SELF_DEST.includes(reason), sup = WITH_SUP.includes(reason);
+      if (!self && !f('cname')) return bad('Escribe el destinatario.');
+      if (!self && gForm.cdt.value === 'ruc' && f('cdoc') && !/^(10|15|16|17|20)\d{9}$/.test(f('cdoc'))) return bad('El RUC del destinatario tiene 11 números.');
+      if (sup && (!f('sdoc') || !f('sname'))) return bad('Escribe el RUC y el nombre del proveedor (quien te vende o te maquila).');
+      if (sup && gForm.sdt.value === 'ruc' && !/^(10|15|16|17|20)\d{9}$/.test(f('sdoc'))) return bad('El RUC del proveedor tiene 11 números.');
+      if (sup && gForm.sdt.value === 'dni' && !/^\d{8}$/.test(f('sdoc'))) return bad('El DNI del proveedor tiene 8 números.');
+      if (f('oruc') && !/^\d{11}$/.test(f('oruc'))) return bad('El RUC del punto de partida tiene 11 números.');
       if (tm === 'publico' && f('cruc') && !/^(10|20)\d{9}$/.test(f('cruc'))) return bad('El RUC de la agencia tiene 11 números.');
       if (f('oubi') && !/^\d{6}$/.test(f('oubi')) || f('dubi') && !/^\d{6}$/.test(f('dubi'))) return bad('El ubigeo tiene 6 números (por ejemplo 150133).');
       const est = gForm.querySelector('[data-x]').value.trim(); if (est && !/^\d{4}$/.test(est)) return bad('El código del local tiene 4 números (ej.: 0001).');
-      const m1l = tm === 'privado' && gForm.m1l.checked;
-      const body = { reason: gForm.reason.value, date: gForm.date.value || today(), related_doc: f('rel'), customer_name: f('cname'), customer_doc_type: gForm.cdt.value, customer_doc: f('cdoc'),
+      const m1l = tm === 'privado' && gForm.m1l.checked, plate = (f('plate') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (m1l && !/^[A-Z0-9]{6,8}$/.test(plate)) return bad('Escribe la placa del auto o la moto (6 a 8 letras y números, sin guion).');
+      const body = { reason, date: gForm.date.value || today(), related_doc: f('rel'),
+        customer_name: self ? myName : f('cname'), customer_doc_type: self ? 'ruc' : gForm.cdt.value, customer_doc: self ? myRuc : f('cdoc'),
+        supplier_doc_type: sup ? gForm.sdt.value : null, supplier_doc: sup ? f('sdoc') : null, supplier_name: sup ? f('sname') : null,
         items: ls, gross_weight: gForm.gw.value.trim() === '' ? null : num(gForm.gw.value), weight_unit: gForm.wu.value,
-        origin: f('origin'), origin_ubigeo: f('oubi'), destination: f('dest'), destination_ubigeo: f('dubi'), transport_mode: tm,
+        origin: f('origin'), origin_ubigeo: f('oubi'), origin_ruc: f('oruc'), destination: f('dest'), destination_ubigeo: f('dubi'), transport_mode: tm,
         packages: gForm.pk.value.trim() === '' ? null : num(gForm.pk.value), m1l, dest_establishment: est || null,
-        plate: tm === 'privado' && !m1l ? (f('plate') || '').toUpperCase().replace(/[^A-Z0-9]/g, '') || null : null, driver: tm === 'privado' && !m1l ? f('driver') : null, driver_lastname: tm === 'privado' && !m1l ? f('dln') : null,
+        plate: tm === 'privado' ? plate || null : null, driver: tm === 'privado' && !m1l ? f('driver') : null, driver_lastname: tm === 'privado' && !m1l ? f('dln') : null,
         driver_doc: tm === 'privado' && !m1l ? f('ddoc') : null, driver_license: tm === 'privado' && !m1l ? (f('lic') || '').toUpperCase() || null : null,
         carrier: tm === 'publico' ? f('carrier') : null, carrier_ruc: tm === 'publico' ? f('cruc') : null, carrier_mtc: tm === 'publico' ? f('mtc') : null, delivery_date: tm === 'publico' ? (gForm.ddate.value || null) : null, notes: f('notes') };
       const saved = r ? (await UPD('dispatch_guides', r.id, body))[0] : (await INS('dispatch_guides', body))[0];
-      rememberCustomer({ doc_type: body.customer_doc_type, doc_number: body.customer_doc, name: body.customer_name });
+      if (!self) rememberCustomer({ doc_type: body.customer_doc_type, doc_number: body.customer_doc, name: body.customer_name });
       aMsg('Guía guardada como borrador. Revisa y toca "Emitir en SUNAT".'); await load(); return true;
     }, 'Guardar borrador');
-    gForm.m1l.addEventListener('change', () => { gForm.querySelector('[data-tveh]').hidden = gForm.m1l.checked; });
-    gForm.reason.addEventListener('change', () => { gForm.querySelector('[data-gest]').hidden = gForm.reason.value !== 'Traslado entre establecimientos de la misma empresa'; });
+    // lo que se llena solo queda marcado (data-auto); si la dueña lo escribe a mano, ya no se reemplaza
+    const autoSet = (el, v) => { if (!el) return; if (!el.value.trim() || el.dataset.auto){ el.value = v || ''; if (v) el.dataset.auto = '1'; else delete el.dataset.auto; } };
+    gForm.addEventListener('input', ev => { if (ev.target.dataset?.auto) delete ev.target.dataset.auto; });
+    const ownFields = [gForm.cname, gForm.cdoc];
+    // como en SUNAT: según el motivo cambian el destinatario, el proveedor y los puntos de partida y llegada
+    const applyReason = () => {
+      const reason = gForm.reason.value, self = SELF_DEST.includes(reason), sup = WITH_SUP.includes(reason);
+      gForm.querySelector('[data-gself]').hidden = !self; gForm.querySelector('[data-gsup]').hidden = !sup;
+      gForm.querySelector('[data-gest]').hidden = reason !== 'Traslado entre establecimientos de la misma empresa';
+      if (self){ gForm.cname.value = myName; gForm.cdt.value = 'ruc'; gForm.cdoc.value = myRuc; ownFields.forEach(x => { x.readOnly = true; x.dataset.own = '1'; }); gForm.cdt.disabled = true; }
+      else { ownFields.forEach(x => { x.readOnly = false; if (x.dataset.own){ x.value = ''; delete x.dataset.own; } }); gForm.cdt.disabled = false; }
+      if (sup){ autoSet(gForm.dest, myAddr); autoSet(gForm.dubi, myUbi); autoSet(gForm.origin, ''); autoSet(gForm.oubi, ''); }
+      else if (reason !== 'Traslado entre establecimientos de la misma empresa'){ autoSet(gForm.origin, myAddr); autoSet(gForm.oubi, myUbi); if (gForm.dest.dataset.auto && gForm.dest.value === myAddr){ autoSet(gForm.dest, ''); autoSet(gForm.dubi, ''); } }
+      else { autoSet(gForm.origin, myAddr); autoSet(gForm.oubi, myUbi); }
+    };
+    applyReason();
+    gForm.reason.addEventListener('change', applyReason);
+    gForm.m1l.addEventListener('change', () => { gForm.querySelector('[data-tcond]').hidden = gForm.m1l.checked; });
     gForm.querySelectorAll('[name=tm]').forEach(x => x.addEventListener('change', () => { const p = gForm.querySelector('[name=tm]:checked').value === 'publico'; gForm.querySelector('[data-tpub]').hidden = !p; gForm.querySelector('[data-tpriv]').hidden = p; }));
     gForm.querySelectorAll('[data-gbr]').forEach(x => x.addEventListener('click', () => { const br = BRANCHES.find(y => String(y.id) === x.dataset.gbr); if (br){ gForm.origin.value = br.address || ''; gForm.oubi.value = br.ubigeo || ''; } }));
-    wireDocLookup({ typeOf: () => gForm.cdt.value, numEl: gForm.cdoc, nameEl: gForm.cname, stEl: gForm.querySelector('[data-gdst]') });
-    gForm.cname.addEventListener('change', () => { const c = clients.find(x => x.name === gForm.cname.value.trim()); if (c){ gForm.cdt.value = c.doc_type === 'dni' || c.doc_type === 'ce' ? c.doc_type : 'ruc'; gForm.cdoc.value = c.doc_number || ''; if (c.address && !gForm.dest.value) gForm.dest.value = c.address; } });
+    // destinatario: con su RUC se llenan el nombre y (si está vacío) el punto de llegada
+    wireDocLookup({ typeOf: () => gForm.cdt.value, numEl: gForm.cdoc, nameEl: gForm.cname, stEl: gForm.querySelector('[data-gdst]'), needUbigeo: true,
+      onFill: x => { if (SELF_DEST.includes(gForm.reason.value)) return; autoSet(gForm.dest, x.direccion); autoSet(gForm.dubi, x.ubigeo); } });
+    // proveedor: con su RUC se llenan su nombre y el punto de partida (su planta o domicilio fiscal)
+    wireDocLookup({ typeOf: () => gForm.sdt.value, numEl: gForm.sdoc, nameEl: gForm.sname, stEl: gForm.querySelector('[data-gsst]'), needUbigeo: true,
+      onFill: x => { autoSet(gForm.origin, x.direccion); autoSet(gForm.oubi, x.ubigeo); if (gForm.sdt.value === 'ruc') autoSet(gForm.oruc, gForm.sdoc.value.replace(/\D/g, '')); } });
+    // RUC del punto de partida o de llegada: trae la dirección y el ubigeo de SUNAT
+    wireDocLookup({ typeOf: () => 'ruc', numEl: gForm.oruc, addrEl: gForm.origin, ubiEl: gForm.oubi, stEl: gForm.querySelector('[data-gost]') });
+    wireDocLookup({ typeOf: () => 'ruc', numEl: gForm.druc, addrEl: gForm.dest, ubiEl: gForm.dubi, stEl: gForm.querySelector('[data-gdlst]') });
+    // agencia de transporte: con su RUC se llena la razón social
+    wireDocLookup({ typeOf: () => 'ruc', numEl: gForm.cruc, nameEl: gForm.carrier, stEl: gForm.querySelector('[data-gcst]') });
+    gForm.cname.addEventListener('change', () => { if (gForm.cname.readOnly) return; const c = clients.find(x => x.name === gForm.cname.value.trim()); if (c){ gForm.cdt.value = c.doc_type === 'dni' || c.doc_type === 'ce' ? c.doc_type : 'ruc'; gForm.cdoc.value = c.doc_number || ''; if (c.address) autoSet(gForm.dest, c.address); } });
     wireLines('price');
   };
   box.querySelector('[data-gq]').addEventListener('input', draw);

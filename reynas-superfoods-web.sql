@@ -926,3 +926,13 @@ create policy quotes_staff_update on public.quotes for update to authenticated u
 
 -- (f) Un cliente por documento: el panel lo guarda solo al facturar, cotizar o hacer una guía
 alter table public.customers add constraint customers_doc_number_key unique (doc_number);
+
+-- 29. Guía como en SUNAT (aplicado 16/12/2026): datos del proveedor (motivos 02 Compra y 07 Recojo de bienes transformados),
+--     RUC del punto de partida y ubigeo guardado en Clientes. Con motivo 02, 04 o 07 el destinatario es el mismo remitente.
+alter table public.dispatch_guides
+  add column if not exists supplier_doc_type text check (supplier_doc_type is null or supplier_doc_type in ('ruc', 'dni', 'ce')),
+  add column if not exists supplier_doc text check (supplier_doc is null or supplier_doc ~ '^[A-Za-z0-9-]{6,15}$'),
+  add column if not exists supplier_name text check (supplier_name is null or char_length(supplier_name) <= 200),
+  add column if not exists origin_ruc text check (origin_ruc is null or origin_ruc ~ '^[0-9]{11}$');
+alter table public.customers
+  add column if not exists ubigeo text check (ubigeo is null or ubigeo ~ '^[0-9]{6}$');
