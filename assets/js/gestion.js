@@ -67,10 +67,12 @@ function attachSuggest(inp, onPick){
   inp.addEventListener('focus', () => { if (inp.value.trim()) sgShow(inp); });
   inp.addEventListener('blur', () => setTimeout(() => { if (sgFor === inp) sgHide(); }, 150));
   inp.addEventListener('keydown', e => {
-    if (sgBox.hidden || sgFor !== inp || !sgList.length) return;
+    if (sgBox.hidden || sgFor !== inp) return;
+    // Escape solo cierra la lista de sugerencias, no la ventana de la factura o cotización
+    if (e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); return sgHide(); }
+    if (!sgList.length) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp'){ e.preventDefault(); sgI = (sgI + (e.key === 'ArrowDown' ? 1 : -1) + sgList.length) % sgList.length; sgMark(); }
     else if (e.key === 'Enter' && sgI >= 0){ e.preventDefault(); pick(sgList[sgI]); }
-    else if (e.key === 'Escape'){ e.stopPropagation(); sgHide(); }
   });
   inp._sgPick = pick;
 }
@@ -536,26 +538,29 @@ const accountsText = a => (a || []).map(x => [x.bank, x.type, x.number, x.note].
 // subtotal (sin IGV) − descuento = base; IGV 18 % opcional sobre la base
 const quoteTotals = (sub, disc, igvOn) => { const base = Math.max(0, Math.round((sub - disc) * 100) / 100); const igv = igvOn ? Math.round(base * 18) / 100 : 0; return { subtotal: Math.round(sub * 100) / 100, discount: disc, igv, total: Math.round((base + igv) * 100) / 100 }; };
 
-/* Diseño de los documentos impresos (cotización y guía): tonos pastel, igual que el modelo de factura aprobado */
-const DOC_CSS = `:root{--a:#8A5A2B;--b:#C9A27A;--soft:#F8E6CF;--ink:#2a2520;--mut:#5f574e;--line:#E3C9A6;--name:#2F6B2F}
-  *{box-sizing:border-box}body{font:12px/1.4 Arial,Helvetica,sans-serif;color:var(--ink);margin:0;padding:30px 34px}
+/* Diseño de los documentos impresos (cotización y guía): verde pastel, el mismo modelo de factura que aprobó Reyna (15/12) */
+const DOC_CSS = `:root{--a:#2F6B35;--b:#3E8A43;--soft:#EAF4E4;--ink:#1F2A21;--mut:#526156;--line:#BFDDB2;--name:#2F6B35}
+  *{box-sizing:border-box}body{font:12px/1.4 Arial,Helvetica,sans-serif;color:var(--ink);margin:0;padding:34px 34px 30px;position:relative}
+  body::before{content:"";position:absolute;left:0;right:0;top:0;height:10px;background:linear-gradient(90deg,#2F6B35,#7DB86B 60%,#C9E3B8);-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .hd{display:grid;grid-template-columns:150px 1fr 250px;gap:18px;align-items:center}.hd img{width:140px}
   .co{border-left:2px solid var(--line);padding-left:14px;color:var(--mut);line-height:1.55}.co b{display:block;font-size:14px;color:var(--name);margin-bottom:2px}
-  .box{background:var(--soft);border:1.6px solid var(--line);border-radius:14px;text-align:center;padding:12px 10px}
-  .box .r{padding-bottom:7px;border-bottom:1px solid var(--line);font-size:12.5px}.box .t{color:var(--a);font-weight:700;font-size:16px;margin:9px 0 7px;line-height:1.25}.box .n{font-size:13px}
+  .box{background:linear-gradient(160deg,#EAF4E4,#D9ECCF);border:1.6px solid #A9D09A;border-radius:14px;text-align:center;padding:12px 10px}
+  .box .r{padding-bottom:7px;border-bottom:1px solid #A9D09A;font-size:12.5px}.box .t{color:var(--a);font-weight:700;font-size:16px;margin:9px 0 7px;line-height:1.25}.box .n{font-size:13px}
   .cl{display:grid;grid-template-columns:1fr 290px;gap:22px;margin:22px 0 4px}.kv{display:grid;grid-template-columns:92px 1fr;row-gap:7px;align-content:start}.kv2{grid-template-columns:130px 1fr}.kv span{font-weight:700;color:#444}
   table.it{width:100%;border-collapse:separate;border-spacing:0;margin-top:16px;border:1.4px solid var(--line);border-radius:10px;overflow:hidden}
-  table.it th{background:var(--soft);font-weight:400;padding:7px 6px;border-bottom:1px solid var(--line);text-align:center}table.it td{padding:6px;vertical-align:top;border-left:1px solid var(--line)}table.it td:first-child{border-left:0}
-  table.it tr.f td{height:90px}.r{text-align:right}.c{text-align:center}
-  .son{margin:9px 0 16px;font-size:11.5px}.son b{margin-right:16px}
-  .bt{display:grid;grid-template-columns:1fr 250px;gap:26px;align-items:start}.obs b{display:block;margin-bottom:5px}.obs p{margin:0 0 5px;color:var(--mut)}.web{color:var(--name);font-weight:700}
-  .tot{display:grid;grid-template-columns:1fr 1fr;gap:5px}.tot span{background:var(--soft);border-radius:8px;padding:6px 9px}.tot b{border:1px solid var(--line);border-radius:8px;padding:6px 9px;text-align:right;font-weight:400}
-  .tot .T{background:var(--b);color:#fff;font-weight:700;font-size:13px}.tot .TV{border:1.6px solid var(--b);background:var(--soft);font-weight:700;font-size:13px}
-  .g2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}.cbox{border:1.4px solid var(--line);border-radius:10px;overflow:hidden}.cbox h4{margin:0;background:var(--soft);padding:6px 11px;font-size:11.5px;font-weight:400;border-bottom:1px solid var(--line)}.cbox div{padding:9px 11px;line-height:1.6}.cbox i{font-style:normal;color:var(--mut)}
+  table.it th{background:var(--b);color:#fff;font-weight:400;padding:7px 6px;text-align:center}table.it td{padding:3px 6px;line-height:1.3;vertical-align:top;border-left:1px solid #D6EACC}table.it td:first-child{border-left:0}
+  table.it tr:nth-child(even):not(.f) td{background:#F7FBF4}
+  table.it tr.f td{height:60px}.r{text-align:right}.c{text-align:center}.box .r{text-align:center}
+  .son{margin:9px 0 16px;font-size:11.5px}.son b{margin-right:16px;color:var(--a)}
+  .bt{display:grid;grid-template-columns:1fr 250px;gap:26px;align-items:start}.obs b{display:block;margin-bottom:5px;color:var(--a)}.obs p{margin:0 0 5px;color:var(--mut)}.web{color:var(--name);font-weight:700}
+  .tot{display:grid;grid-template-columns:1fr 1fr;gap:4px}.tot span{background:var(--soft);border-radius:8px;padding:4px 9px}.tot b{border:1px solid var(--line);border-radius:8px;padding:4px 9px;text-align:right;font-weight:400}
+  .tot .T{background:var(--a);color:#fff;font-weight:700;font-size:13px}.tot .TV{border:1.6px solid var(--a);background:var(--soft);color:var(--a);font-weight:700;font-size:13px}
+  .g2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}.cbox{border:1.4px solid var(--line);border-radius:10px;overflow:hidden}.cbox h4{margin:0;background:var(--b);color:#fff;padding:6px 11px;font-size:11.5px;font-weight:400}.cbox div{padding:9px 11px;line-height:1.6}.cbox i{font-style:normal;color:var(--mut)}
   .cbox table td{padding:2px 12px 2px 0}.sig{display:grid;grid-template-columns:1fr 1fr;gap:70px;margin-top:56px;text-align:center}.sig div{border-top:1px solid var(--mut);padding-top:6px;color:var(--mut)}
   .foot{margin-top:28px;text-align:right;color:#666;font-size:10.5px;line-height:1.6}
   .bar{position:fixed;bottom:14px;right:14px}.bar button{font:inherit;padding:8px 14px;border-radius:8px;border:0;background:var(--a);color:#fff;cursor:pointer}
-  @media print{.bar{display:none}body{padding:0}@page{size:A4;margin:12mm}}`;
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  @media print{.bar{display:none}body{padding:14px 0 0}body::before{top:0}@page{size:A4;margin:12mm}}`;
 function docHead(title, tipo, numero){
   const e = typeof empresa === 'object' && empresa ? empresa : {}, b = typeof billing === 'object' && billing ? billing : {};
   const rs = b.razon_social || e.razon_social || "REYNA'S SUPERFOODS S.A.C.", ruc = b.ruc || e.ruc || '';
