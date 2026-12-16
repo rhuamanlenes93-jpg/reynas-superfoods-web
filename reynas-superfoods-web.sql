@@ -782,3 +782,21 @@ alter table public.dispatch_guides drop constraint if exists dispatch_guides_sta
 alter table public.dispatch_guides add constraint dispatch_guides_status_check check (status = any (array['borrador','pendiente','emitida','rechazada','anulada']));
 alter table public.branches add column if not exists sunat_code text check (sunat_code is null or sunat_code ~ '^[0-9]{4}$');
 -- next_invoice_number acepta series ^[BFT][A-Z0-9]{3}$
+
+-- 26. Órdenes de compra a proveedores
+create sequence if not exists private.po_seq;
+grant usage on sequence private.po_seq to authenticated;
+create table if not exists public.purchase_orders (
+  id bigint generated always as identity primary key, created_at timestamptz not null default now(),
+  code text not null unique default ('OC-' || lpad(nextval('private.po_seq')::text, 5, '0')),
+  date date not null default ((now() at time zone 'America/Lima')::date),
+  supplier_id bigint references public.suppliers(id) on delete set null, supplier_name text, supplier_ruc text, supplier_address text, supplier_contact text,
+  items jsonb not null default '[]'::jsonb, with_igv boolean not null default true,
+  subtotal numeric not null default 0, igv numeric not null default 0, total numeric not null default 0,
+  currency text not null default 'PEN' check (currency in ('PEN','USD')),
+  payment_type text not null default 'contado' check (payment_type in ('contado','credito')), credit_days integer,
+  delivery_date date, delivery_place text, notes text,
+  status text not null default 'pendiente' check (status in ('pendiente','enviada','recibida','anulada')),
+  purchase_id bigint references public.purchases(id) on delete set null);
+alter table public.purchase_orders enable row level security;
+create policy purchase_orders_admin on public.purchase_orders for all to authenticated using ((select private.is_admin())) with check ((select private.is_admin()));

@@ -1120,12 +1120,133 @@ async function renderRep(){
   draw();
 }
 
+/* ---------- ÓRDENES DE COMPRA (a proveedores) ---------- */
+const OST = { pendiente:['amber','Pendiente','#E0A100'], enviada:['blue','Enviada','#2F6FD6'], recibida:['green','Recibida','#2E8B57'], anulada:['grey','Anulada','#9A9385'] };
+function printOrder(r){
+  const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver la orden.', 'err'); return; }
+  const sym = CUR[r.currency] || 'S/', m = v => `${sym} ${S2(Number(v) || 0)}`, c = qDefaults();
+  const H = docHead(`Orden de compra ${r.code}`, 'ORDEN DE COMPRA', r.code);
+  const kv = (list, cls = '') => `<div class="kv ${cls}">${list.filter(x => x[1]).map(([k, v]) => `<span>${esc(k)}</span><div>: ${esc(v)}</div>`).join('')}</div>`;
+  const items = r.items || [], fill = Math.max(0, 4 - items.length);
+  w.document.write(H.html + `
+    <div class="cl">${kv([['Proveedor', String(r.supplier_name || '-').toUpperCase()], ['RUC', r.supplier_ruc], ['Dirección', String(r.supplier_address || '').toUpperCase()], ['Contacto', r.supplier_contact]])}
+    ${kv([['Fecha', dmy(r.date)], ['Fecha de entrega', r.delivery_date ? dmy(r.delivery_date) : 'A coordinar'], ['Condición de pago', r.payment_type === 'credito' ? `CRÉDITO${r.credit_days ? ' ' + r.credit_days + ' DÍAS' : ''}` : 'CONTADO'], ['Moneda', r.currency === 'USD' ? 'DÓLARES' : 'SOLES']], 'kv2')}</div>
+    <table class="it"><tr><th>Ítem</th><th>Descripción</th><th>Cantidad</th><th>U.M.</th><th>Precio Unit.</th><th>Importe</th></tr>
+    ${items.map((i, n) => `<tr${n === items.length - 1 && fill ? ' class="f"' : ''}><td class="c">${n + 1}</td><td>${esc(String(i.name || '').toUpperCase())}</td><td class="r">${S2(Number(i.qty) || 0)}</td><td class="c">${esc(i.unit || 'NIU')}</td><td class="r">${S2(Number(i.price) || 0)}</td><td class="r">${S2((Number(i.qty) || 0) * (Number(i.price) || 0))}</td></tr>`).join('')}</table>
+    <div class="son"><b>SON:</b>${esc(letras(Number(r.total) || 0, r.currency))}</div>
+    <div class="bt"><div class="obs"><b>Observaciones:</b>${r.notes ? `<p>${esc(r.notes)}</p>` : ''}<p>${r.with_igv ? 'Precios unitarios sin IGV; el IGV se suma en el total.' : 'Precios con IGV incluido.'}</p></div>
+    <div class="tot"><span>Subtotal</span><b>${m(r.subtotal)}</b>${r.with_igv ? `<span>IGV (18 %)</span><b>${m(r.igv)}</b>` : ''}<span class="T">TOTAL</span><b class="TV">${m(r.total)}</b></div></div>
+    <div class="g2"><div class="cbox"><h4>Lugar de entrega</h4><div>${esc(String(r.delivery_place || '').toUpperCase() || 'A coordinar')}</div></div>
+    <div class="cbox"><h4>Facturar a</h4><div>${esc(H.rs)}${H.ruc ? '<br>RUC ' + esc(H.ruc) : ''}${c.seller ? '<br>Contacto: ' + esc(c.seller) : ''}</div></div></div>
+    <div class="sig"><div>Elaborado por</div><div>Autorizado por</div></div>
+    <div class="foot">Por favor indique el número ${esc(r.code)} en su factura y guía de remisión.</div></body></html>`);
+  w.document.close();
+}
+async function renderOc(){
+  const box = $('#gv_oc'); let sel = 'todas', rows = [], sups = [];
+  box.innerHTML = topBar('Buscar por número, proveedor o producto…', 'Nueva orden de compra') + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div>';
+  const row = r => {
+    const acts = ['<button type="button" data-gdup>Duplicar</button>'];
+    if (['pendiente', 'enviada'].includes(r.status)) acts.unshift('<button type="button" data-gedit>Editar</button>');
+    if (r.status === 'pendiente') acts.push('<button type="button" data-gsent>Marcar como enviada</button>');
+    if (['pendiente', 'enviada'].includes(r.status)) acts.push('<button type="button" data-gvoid class="dan">Anular</button>');
+    return `<article class="g-row" data-id="${r.id}">
+      <div class="g-row-id"><b>${esc(r.code)}</b><small>${fDate(r.date)}</small></div>
+      <div class="g-row-main"><b>${esc(r.supplier_name || 'Sin proveedor')}</b><small>${r.items.slice(0, 3).map(i => `${qty(i.qty)} ${uShort(i.unit).toLowerCase()} ${esc(i.name)}`).join(', ')}${r.items.length > 3 ? '…' : ''}${r.delivery_date ? ' · entrega ' + fDate(r.delivery_date) : ''}</small></div>
+      <div class="g-row-amt">${cm(r.total, r.currency)}</div>
+      <div><span class="pill ${OST[r.status][0]}">${OST[r.status][1]}</span></div>
+      <div class="g-row-act">${['pendiente', 'enviada'].includes(r.status) ? '<button class="btn pri sm" type="button" data-grec>Recibir mercadería</button>' : ''}<button class="btn sec sm" type="button" data-gprint>${SVG(I.print)}Ver PDF</button>${moreMenu(acts)}</div></article>`;
+  };
+  const draw = () => {
+    const q = norm(box.querySelector('[data-gq]').value.trim());
+    box.querySelector('[data-gchips]').innerHTML = rows.length ? chipsHTML([['todas', 'Todas', rows.length], ...Object.entries(OST).filter(([k]) => rows.some(r => r.status === k)).map(([k, v]) => [k, v[1] + 's', rows.filter(r => r.status === k).length, v[2]])], sel) : '';
+    const rs = rows.filter(r => (sel === 'todas' || r.status === sel) && (!q || norm(`${r.code} ${r.supplier_name || ''} ${r.supplier_ruc || ''} ${r.items.map(i => i.name).join(' ')}`).includes(q)));
+    box.querySelector('[data-glist]').innerHTML = !rows.length ? emptyHTML(SVG(ICONS.oc), 'Todavía no hay órdenes de compra', 'Arma el pedido para tu proveedor con los productos, cantidades y precios, mándale el PDF y, cuando llegue la mercadería, tócala en “Recibir mercadería”: se registra la compra y sube tu stock.', 'Nueva orden de compra')
+      : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay órdenes con ese filtro.</p>';
+  };
+  const load = async () => { try { [rows, sups] = await Promise.all([T('purchase_orders', 'select=*&order=created_at.desc&limit=1000'), T('suppliers', 'select=*&order=name.asc'), loadProds(), loadQSet(), loadBranches()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  const open = (r, copy) => {
+    const e = typeof empresa === 'object' && empresa ? empresa : {}, bl = typeof billing === 'object' && billing ? billing : {};
+    const main = BRANCHES.find(x => x.is_main) || BRANCHES[0], edit = r && !copy;
+    drawer(edit ? `Editar ${r.code}` : 'Nueva orden de compra', `
+      <h3 class="sub">1. Proveedor</h3><datalist id="gSupList">${sups.map(x => `<option value="${esc(x.name)}">${esc(x.ruc || '')}</option>`).join('')}</datalist><div class="grid2">
+      <label class="af">RUC<input class="a-in" name="sruc" inputmode="numeric" maxlength="11" value="${esc(r?.supplier_ruc || '')}"><small class="doc-st" data-gdst>Con el RUC completo se llenan solos la razón social y la dirección.</small></label>
+      <label class="af">Razón social *<input class="a-in" name="sname" list="gSupList" maxlength="200" value="${esc(r?.supplier_name || '')}" placeholder="Escríbelo o elige uno de tus proveedores"></label>
+      <label class="af span2">Dirección<input class="a-in" name="saddr" maxlength="300" value="${esc(r?.supplier_address || '')}"></label>
+      <label class="af span2">Contacto (nombre y teléfono)<input class="a-in" name="scon" maxlength="200" value="${esc(r?.supplier_contact || '')}"></label></div>
+      <h3 class="sub">2. Productos que pides</h3>${linesHTML(r?.items || [], 'Precio c/u', r?.currency || 'PEN')}
+      <label class="g-chk"><input type="checkbox" name="wigv"${r && !r.with_igv ? '' : ' checked'}> Los precios son sin IGV (se suma el 18 % al total)</label>
+      <div class="g-qtot" data-gqt></div>
+      <h3 class="sub">3. Entrega y pago</h3><div class="grid2">
+      <label class="af">Fecha<input class="a-in" name="date" type="date" value="${edit ? r.date : today()}"></label>
+      <label class="af">Fecha de entrega<input class="a-in" name="ddate" type="date" value="${r?.delivery_date || ''}"></label>
+      <label class="af span2">Lugar de entrega<input class="a-in" name="dplace" maxlength="300" value="${esc(r?.delivery_place || main?.address || bl.direccion || e.direccion || '')}"></label>
+      <label class="af">Condición de pago<select class="a-in" name="pay"><option value="contado">Contado</option><option value="credito"${r?.payment_type === 'credito' ? ' selected' : ''}>Crédito</option></select></label>
+      <label class="af">Días de crédito<input class="a-in" name="cdays" inputmode="numeric" maxlength="3" value="${r?.credit_days ?? ''}" placeholder="Ej.: 30"></label>
+      <label class="af">Moneda<select class="a-in" name="cur"><option value="PEN">Soles (S/)</option><option value="USD"${r?.currency === 'USD' ? ' selected' : ''}>Dólares (US$)</option></select></label><span></span>
+      <label class="af span2">Observaciones<input class="a-in" name="notes" maxlength="1000" value="${esc(r?.notes || '')}" placeholder="Ej.: Entregar en sacos de 25 kg, con lote y fecha de vencimiento"></label></div>`, async () => {
+      let ls; try { ls = readLines(); } catch (err) { return bad(err.message); }
+      const f = k => gForm[k].value.trim() || null, ruc = (f('sruc') || '').replace(/\D/g, '') || null;
+      if (!f('sname')) return bad('Escribe el proveedor.');
+      if (ruc && !/^(\d{8}|\d{11})$/.test(ruc)) return bad('El RUC tiene 11 números (o el DNI 8).');
+      const sub = lineTotal(ls), wi = gForm.wigv.checked, igv = wi ? Math.round(sub * 18) / 100 : 0, cd = gForm.cdays.value.trim();
+      const sup = sups.find(x => (ruc && x.ruc === ruc) || nz(x.name) === nz(f('sname')));
+      const body = { date: gForm.date.value || today(), supplier_id: sup ? sup.id : null, supplier_name: f('sname'), supplier_ruc: ruc, supplier_address: f('saddr'), supplier_contact: f('scon'),
+        items: ls, with_igv: wi, subtotal: sub, igv, total: Math.round((sub + igv) * 100) / 100, currency: gForm.cur.value,
+        payment_type: gForm.pay.value, credit_days: gForm.pay.value === 'credito' && cd ? Math.min(365, parseInt(cd, 10) || 0) : null,
+        delivery_date: gForm.ddate.value || null, delivery_place: f('dplace'), notes: f('notes') };
+      // proveedor nuevo: se guarda en tu agenda de proveedores
+      if (!sup){ try { const [ns] = await INS('suppliers', { name: body.supplier_name, ruc, address: body.supplier_address, contact: body.supplier_contact }); if (ns) body.supplier_id = ns.id; } catch {} }
+      const saved = edit ? (await UPD('purchase_orders', r.id, body))[0] : (await INS('purchase_orders', body))[0];
+      aMsg(`Orden ${saved?.code || ''} guardada.`); await load(); if (saved) printOrder(saved); return true;
+    }, 'Guardar y ver PDF');
+    const qt = gForm.querySelector('[data-gqt]');
+    const calcT = sub => { const wi = gForm.wigv.checked, igv = wi ? Math.round(sub * 18) / 100 : 0, sy = CUR[gForm.cur.value] || 'S/';
+      qt.innerHTML = `<div><span>Subtotal</span><b>${sy} ${S2(sub)}</b></div>${wi ? `<div><span>IGV (18 %)</span><b>${sy} ${S2(igv)}</b></div>` : ''}<div class="big"><span>Total</span><b>${sy} ${S2(sub + igv)}</b></div>`; };
+    const recalc = wireLines('cost', calcT);
+    gForm.wigv.addEventListener('change', () => recalc());
+    gForm.cur.addEventListener('change', () => { gForm.querySelector('[data-gtotal]').dataset.cur = gForm.cur.value; recalc(); });
+    const fillSup = x => { if (!x) return; gForm.sname.value = x.name; if (x.ruc) gForm.sruc.value = x.ruc; if (x.address) gForm.saddr.value = x.address; if (x.contact || x.phone) gForm.scon.value = [x.contact, x.phone].filter(Boolean).join(' · '); };
+    gForm.sname.addEventListener('change', () => fillSup(sups.find(x => x.name === gForm.sname.value.trim())));
+    wireDocLookup({ typeOf: () => gForm.sruc.value.replace(/\D/g, '').length === 8 ? 'dni' : 'ruc', numEl: gForm.sruc, nameEl: gForm.sname, addrEl: gForm.saddr, stEl: gForm.querySelector('[data-gdst]') });
+  };
+  // Al llegar la mercadería: se registra la compra, sube el stock y se guarda el costo
+  const receive = async r => {
+    if (!confirm(`¿Llegó la mercadería de ${r.code}? Se registrará la compra y subirá el stock de los productos de tu inventario.`)) return;
+    const ref = prompt('N.° de factura o guía del proveedor (opcional):', '') || null;
+    const [pur] = await INS('purchases', { supplier_id: r.supplier_id, supplier_name: r.supplier_name, doc_ref: ref ? ref.trim().slice(0, 60) : r.code, items: r.items, total: r.total, currency: r.currency, notes: `Orden de compra ${r.code}` });
+    for (const l of (r.items || []).filter(x => x.pid)){
+      await INS('stock_moves', { product_id: l.pid, qty: l.qty, kind: 'compra', note: `Orden ${r.code} · ${r.supplier_name || ''}`.trim(), ref: ref || r.code });
+      if (l.price > 0 && r.currency === 'PEN'){ const cost = r.with_igv ? l.price : Math.round(l.price / 1.18 * 100) / 100; await sb(`/rest/v1/products?id=eq.${l.pid}`, { method:'PATCH', auth:true, body:{ cost } }); }
+    }
+    await UPD('purchase_orders', r.id, { status: 'recibida', purchase_id: pur?.id ?? null });
+    aMsg(`${r.code} recibida: se registró la compra y el stock ya subió.`); await load();
+  };
+  box.querySelector('[data-gq]').addEventListener('input', draw);
+  box.addEventListener('click', async e => {
+    if (e.target.closest('[data-gnew]')) return open(null);
+    const ch = e.target.closest('[data-chip]'); if (ch){ sel = ch.dataset.chip; return draw(); }
+    const el = e.target.closest('[data-id]'); if (!el) return;
+    const r = rows.find(x => String(x.id) === el.dataset.id); if (!r) return;
+    try {
+      if (e.target.closest('[data-gprint]')) printOrder(r);
+      if (e.target.closest('[data-gedit]')) open(r);
+      if (e.target.closest('[data-gdup]')) open(r, true);
+      if (e.target.closest('[data-gsent]')){ await UPD('purchase_orders', r.id, { status: 'enviada' }); aMsg(`${r.code} marcada como enviada.`); await load(); }
+      if (e.target.closest('[data-grec]')){ const b = e.target.closest('[data-grec]'); b.disabled = true; try { await receive(r); } finally { b.disabled = false; } }
+      if (e.target.closest('[data-gvoid]') && confirm(`¿Anular ${r.code}?`)){ await UPD('purchase_orders', r.id, { status: 'anulada' }); aMsg(`${r.code} anulada.`); await load(); }
+    } catch (err) { aMsg('No se pudo completar. ' + gErr(err), 'err'); }
+  });
+  await load();
+}
+
 /* ---------- registro de secciones en el panel ---------- */
 const ICONS = {
   cli: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
   inv: '<path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/>',
   quo: '<path d="M7 3h8l4 4v14H7z"/><path d="M15 3v4h4"/><path d="M10 12h6M10 16h6"/>',
   com: '<path d="M3 4h3l2 11h11l2-8H7"/><circle cx="10" cy="19" r="1.6"/><circle cx="17" cy="19" r="1.6"/>',
+  oc: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h7M9 16h5"/><path d="M3 8h3"/>',
   prov: '<path d="M3 17V7h11v10"/><path d="M14 10h4l3 3v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>',
   caja: '<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M7 8V5h10v3"/><path d="M8 14h8"/>',
   emp: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.3-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c2 .7 3.2 2.5 3.6 5.2"/>',
@@ -1137,6 +1258,7 @@ const MODS = [
   ['cli', SIMPLE.cli.title, SIMPLE.cli.help, () => renderSimple('cli')],
   ['inv', 'Inventario', 'Stock de cada producto. Las compras lo suben y las boletas emitidas lo bajan solas; también puedes registrar entradas, salidas y ajustes.', renderInv],
   ['quo', 'Cotizaciones', 'Presupuestos para tus clientes. Se imprimen o envían, y con un clic pasan a boleta o factura.', renderQuo],
+  ['oc', 'Órdenes de compra', 'Pedidos a tus proveedores en PDF. Cuando llega la mercadería, con un clic se registra la compra y sube el stock.', renderOc],
   ['com', 'Compras y gastos', 'Lo que entra (compras a proveedores) y lo que pagas (gastos), con el total de cada mes.', renderCom],
   ['prov', SIMPLE.prov.title, SIMPLE.prov.help, () => renderSimple('prov')],
   ['caja', 'Caja', 'Apertura y cierre de caja por empleado, con ventas, ingresos y egresos del día.', renderCaja],
@@ -1151,6 +1273,7 @@ const INTRO = {
   cli: 'Tu <b>agenda de clientes</b>: teléfonos, correos y direcciones para dar seguimiento. <b>No es obligatorio</b> registrarlos para cotizar o facturar; si ya están aquí, sus datos se llenan solos al escribir su nombre.',
   inv: 'Cuánto tienes de cada producto. <b>Sube solo</b> con cada compra y <b>baja solo</b> con cada boleta o factura emitida. Usa <b>Entrada</b> o <b>Salida</b> para mermas, muestras o mercadería que llegó sin compra, y <b>Ajustar</b> cuando cuentes el almacén.',
   quo: 'Presupuestos para tus clientes con tu logo y tus cuentas. Escribe los productos libres o elígelos del inventario, con su unidad (kg, saco, caja, tonelada). El IGV se puede quitar con una casilla. Cuando el cliente acepte, toca <b>Pasar a boleta / factura</b>. En <b>Datos del PDF</b> guardas tu correo, teléfono, vendedor y cuentas bancarias.',
+  oc: 'El <b>pedido formal a tu proveedor</b>: qué productos, cuánto, a qué precio, cuándo y dónde entregar. Se manda en PDF con tu logo. Cuando llega la mercadería toca <b>Recibir mercadería</b>: se registra la compra en “Compras y gastos”, <b>sube el stock</b> y se guarda el costo.',
   com: 'Todo lo que sale de tu negocio. <b>Compras:</b> mercadería de tus proveedores, que sube el stock y guarda el costo. <b>Gastos:</b> delivery, bolsas, servicios, publicidad. Arriba ves el total de cada mes.',
   prov: 'Tu <b>agenda de proveedores</b>: a quién le compras, su RUC y cómo contactarlo. Los eliges al registrar una compra.',
   caja: 'El control del día por cada vendedor: se <b>abre</b> con el efectivo inicial, se registran las <b>ventas</b>, los otros ingresos y los gastos, y al <b>cerrar</b> te dice si cuadró. Yape, Plin y transferencias se anotan, pero no se cuentan como efectivo.',
