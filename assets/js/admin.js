@@ -775,8 +775,14 @@ async function checkApi(){
 const portalNum = i => `${i.series}-${Number(i.number)}`;
 function pdfBtn(i, label = 'PDF'){
   if (!i || !i.series || !i.number || i.status !== 'aceptado') return '';
-  return `<button class="btn sec sm" type="button" data-ipdf="${i.id}">${esc(label)}</button>`;
+  // PDF con el diseño de Reyna's (verde); el PDF original de Factus queda como respaldo
+  return `<button class="btn sec sm" type="button" data-iprint="${i.id}">${esc(label)}</button><button class="btn ghost sm" type="button" data-ipdf="${i.id}" title="Descargar el PDF original que genera Factus">PDF Factus</button>`;
 }
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-iprint]'); if (!b) return;
+  const inv = aInvoices.find(x => String(x.id) === b.dataset.iprint); if (!inv) return;
+  if (window.rsfPrint?.invoice) window.rsfPrint.invoice(inv); else aMsg('Recarga la página para ver el PDF.', 'err');
+});
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-ipdf]'); if (!b) return;
   const inv = aInvoices.find(x => String(x.id) === b.dataset.ipdf); if (!inv) return;

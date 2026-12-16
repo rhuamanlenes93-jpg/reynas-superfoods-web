@@ -116,7 +116,7 @@ function wireDocLookup({ typeOf, numEl, nameEl, addrEl, stEl, onFill }){
   if (numEl.value) setTimeout(() => { if (!nameEl.value) run(); else last = numEl.value.replace(/\D/g, ''); }, 0);
 }
 window.rsfDoc = { lookup: lookupDoc, wire: wireDocLookup };
-window.rsfPrint = { quote: r => printQuote(r), guide: r => printGuide(r) };
+window.rsfPrint = { quote: r => printQuote(r), guide: r => printGuide(r), invoice: r => printInvoice(r) };
 window.rsfProds = { load: loadProds, list: () => PRODS, dn, sp, find: findProds, attach: attachSuggest };
 
 /* ---------- panel lateral (formulario) compartido ---------- */
@@ -560,6 +560,7 @@ const DOC_CSS = `:root{--a:#2F6B35;--b:#3E8A43;--soft:#EAF4E4;--ink:#1F2A21;--mu
   .foot{margin-top:28px;text-align:right;color:#666;font-size:10.5px;line-height:1.6}
   .bar{position:fixed;bottom:14px;right:14px}.bar button{font:inherit;padding:8px 14px;border-radius:8px;border:0;background:var(--a);color:#fff;cursor:pointer}
   *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .qrz{display:flex;justify-content:flex-end;align-items:center;gap:14px;margin-top:22px;text-align:right;color:#555;font-size:10.5px;line-height:1.6}.qrz img{width:110px;height:110px;border:1.4px solid var(--line);border-radius:8px;padding:4px}.qrz small{color:#888}
   @media print{.bar{display:none}body{padding:14px 0 0}body::before{top:0}@page{size:A4;margin:12mm}}`;
 function docHead(title, tipo, numero){
   const e = typeof empresa === 'object' && empresa ? empresa : {}, b = typeof billing === 'object' && billing ? billing : {};
@@ -592,6 +593,65 @@ function printQuote(r){
     <div class="g2">${accs.length ? `<div class="cbox"><h4>Cuentas para el pago</h4><div><table>${accs.map(a => `<tr><td><b>${esc(a.bank)}</b></td><td>${esc(a.type)}</td><td>${esc(a.number)}${a.note ? ` <i>${esc(a.note)}</i>` : ''}</td></tr>`).join('')}</table></div></div>` : ''}
     <div class="cbox"><h4>Condiciones</h4><div>Validez de la oferta: ${r.valid_days != null ? r.valid_days + ' días' : 'hasta ' + until}<br>Pago: ${r.payment_type === 'credito' ? 'al crédito' : 'al contado'}<br>${c.seller ? 'Atendido por: ' + esc(c.seller) + (c.seller_email ? ' · ' + esc(c.seller_email) : '') : 'Precios sujetos a stock'}</div></div></div>
     <div class="foot">Gracias por su preferencia<br>Cotización sin valor tributario</div></body></html>`);
+  w.document.close();
+}
+/* ---------- Representación impresa de boletas, facturas y notas de crédito (diseño verde aprobado) ----------
+   El documento oficial es el XML que Factus firma y envía a SUNAT; esto es su versión para imprimir o mandar en PDF.
+   Lleva lo que pide SUNAT: emisor, número, cliente, ítems, totales, monto en letras, forma de pago, QR y hash. */
+let qrLib = null;
+const loadQR = () => qrLib || (qrLib = new Promise((ok, fail) => { if (window.qrcode) return ok(window.qrcode); const sc = document.createElement('script'); sc.src = '/assets/js/vendor/qrcode.js'; sc.onload = () => ok(window.qrcode); sc.onerror = () => { qrLib = null; fail(new Error('qr')); }; document.head.appendChild(sc); }));
+const limaDate = d => new Date(new Date(d).getTime() - 5 * 3600 * 1000).toISOString().slice(0, 10);
+const dmy = iso => iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : '';
+async function printInvoice(inv){
+  const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver el PDF.', 'err'); return; }
+  w.document.write('<p style="font:14px Arial;padding:30px">Preparando el comprobante…</p>');
+  const b = typeof billing === 'object' && billing ? billing : {};
+  const TIPO = { factura: ['01', 'FACTURA ELECTRÓNICA'], boleta: ['03', 'BOLETA DE VENTA ELECTRÓNICA'], nota_credito: ['07', 'NOTA DE CRÉDITO ELECTRÓNICA'] }[inv.doc_type] || ['01', 'FACTURA ELECTRÓNICA'];
+  const num = `${inv.series}-${inv.number}`, ex = inv.extra || {}, usd = inv.currency === 'USD', sym = usd ? 'US$' : 'S/';
+  const m = v => `${sym} ${S2(Number(v) || 0)}`;
+  const fecha = limaDate(inv.issued_at || inv.created_at);
+  const exo = inv.igv_type === 'exonerado';
+  let grav = 0, exon = 0, inaf = 0, desc = 0;
+  const rows = (inv.items || []).map((it, n) => {
+    const qty = Number(it.qty) || 1, kind = ['gravado', 'exonerado', 'inafecto'].includes(it.igv) ? it.igv : (exo ? 'exonerado' : 'gravado'), g = kind === 'gravado';
+    const val = it.value != null ? Number(it.value) : (g ? (Number(it.price) || 0) / 1.18 : Number(it.price) || 0);
+    const d = Number(it.disc) || 0, vv = Math.round((val * qty - d) * 100) / 100; desc += d;
+    if (kind === 'gravado') grav += vv; else if (kind === 'exonerado') exon += vv; else inaf += vv;
+    return `<tr><td class="c">${n + 1}</td><td class="c">${esc(it.code || '')}</td><td>${esc(String(it.name || '').toUpperCase())}</td><td class="r">${S2(qty)}</td><td class="c">${esc(it.unit || 'NIU')}</td><td class="r">${S2(g ? val * 1.18 : val)}</td><td class="r">${S2(val)}</td><td class="r">${S2(vv)}</td></tr>`;
+  });
+  const op = ex.op || {}, G = op.gravadas ?? grav, E = op.exoneradas ?? exon, I = op.inafectas ?? inaf;
+  const igv = inv.igv != null ? Number(inv.igv) : Math.round(G * 18) / 100;
+  const docCode = { ruc: '6', dni: '1', ce: '4' }[inv.customer_doc_type] || '0';
+  const hash = inv.pse_response?.respuesta?.hash || '';
+  const qrText = [b.ruc, TIPO[0], inv.series, inv.number, S2(igv), S2(inv.total), fecha, docCode, inv.customer_doc || '-', hash].join('|') + '|';
+  let qrImg = '';
+  try { const Q = await loadQR(); const q = Q(0, 'M'); q.addData(qrText); q.make(); qrImg = q.createDataURL(4, 2); } catch {}
+  const pago = ex.pago?.tipo === 'credito' ? 'CRÉDITO' : 'CONTADO';
+  const cuotas = ex.pago?.tipo === 'credito' ? (ex.pago.cuotas || []) : [];
+  const venc = cuotas.length ? cuotas.map(c => c.fecha).filter(Boolean).sort().pop() : fecha;
+  const docL = DOCS[inv.customer_doc_type] && inv.customer_doc_type !== 'ninguno' ? DOCS[inv.customer_doc_type] : 'Documento';
+  const kv = (list, cls = '') => `<div class="kv ${cls}">${list.filter(x => x[1]).map(([k, v]) => `<span>${esc(k)}</span><div>: ${esc(v)}</div>`).join('')}</div>`;
+  const refs = [];
+  if (inv.doc_type === 'nota_credito' && ex.ref) refs.push(['Documento que modifica', `${ex.ref.serie}-${ex.ref.numero}`], ['Motivo', [ex.motivo, ex.motivo_txt].filter(Boolean).join(' - ')], ['Sustento', ex.sustento]);
+  if (ex.doc_relacionado) refs.push(['Documento relacionado', ex.doc_relacionado]);
+  if (inv.delivery_address) refs.push(['Lugar de entrega', inv.delivery_address]);
+  const obs = [ex.observaciones];
+  if (ex.detraccion?.on) obs.push(`Operación sujeta al Sistema de Pago de Obligaciones Tributarias${ex.detraccion.codigo ? ' (bien o servicio ' + ex.detraccion.codigo + ')' : ''}${ex.detraccion.cuenta ? '. Cta. Banco de la Nación: ' + ex.detraccion.cuenta : ''}${ex.detraccion.monto ? '. Monto: S/ ' + S2(Number(ex.detraccion.monto)) : ''}.`);
+  const H = docHead(`${TIPO[1]} ${num}`, TIPO[1].replace(' ELECTRÓNICA', '<br>ELECTRÓNICA'), num);
+  const fill = Math.max(0, 4 - rows.length);
+  w.document.open();
+  w.document.write(H.html + `
+    <div class="cl">${kv([['Señor(es)', String(inv.customer_name || (docCode === '0' ? 'CLIENTES VARIOS' : '-')).toUpperCase()], [docL, inv.customer_doc || ''], ['Dirección', String(inv.customer_address || '').toUpperCase()]])}
+    ${kv([['Fecha de emisión', dmy(fecha)], ['Fecha de vencimiento', dmy(venc)], ['Condición de pago', pago], ['Moneda', usd ? 'DÓLARES AMERICANOS' : 'SOLES']], 'kv2')}</div>
+    ${refs.length ? `<div class="cbox" style="margin-top:12px"><div>${refs.filter(x => x[1]).map(([k, v]) => `<i>${esc(k)}:</i> ${esc(v)}`).join(' &nbsp;·&nbsp; ')}</div></div>` : ''}
+    <table class="it"><tr><th>Ítem</th><th>Código</th><th>Descripción</th><th>Cantidad</th><th>U.M.</th><th>Precio Unit.</th><th>Valor Unit.</th><th>Valor Venta</th></tr>
+    ${rows.map((r, n) => n === rows.length - 1 && fill ? r.replace('<tr>', '<tr class="f">') : r).join('')}</table>
+    <div class="son"><b>SON:</b>${esc(letras(Number(inv.total) || 0, inv.currency))}</div>
+    <div class="bt"><div class="obs">${obs.filter(Boolean).length ? `<b>Observaciones:</b>${obs.filter(Boolean).map(o => `<p>${esc(o)}</p>`).join('')}` : ''}
+      ${cuotas.length ? `<b>Cuotas del crédito:</b><p>${cuotas.map((c, i) => `Cuota ${i + 1}: ${m(c.monto)} vence ${dmy(c.fecha)}`).join('<br>')}</p>` : ''}<p class="web">${esc(location.host)}</p></div>
+    <div class="tot"><span>Op. Gravadas</span><b>${m(G)}</b><span>Op. Inafectas</span><b>${m(I)}</b><span>Op. Exoneradas</span><b>${m(E)}</b><span>Op. Gratuitas</span><b>${m(0)}</b><span>Total Descuentos</span><b>${m(desc)}</b><span>IGV (18 %)</span><b>${m(igv)}</b><span class="T">TOTAL</span><b class="TV">${m(inv.total)}</b></div></div>
+    <div class="qrz">${qrImg ? `<img src="${qrImg}" alt="Código QR del comprobante">` : ''}<div>Representación impresa de la ${esc(TIPO[1])}<br>Consulte su comprobante en www.sunat.gob.pe${hash ? `<br><small>Resumen: ${esc(hash)}</small>` : ''}</div></div>
+    </body></html>`);
   w.document.close();
 }
 // 885.80 -> "OCHOCIENTOS OCHENTA Y CINCO CON 80/100 SOLES"
