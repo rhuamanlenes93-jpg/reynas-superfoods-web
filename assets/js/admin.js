@@ -5,6 +5,7 @@
    Usuario de Supabase Auth que figure en la tabla admins. */
 
 const ICON = {
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   eyeoff: '<path d="M3 3l18 18"/><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a9.6 9.6 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
   home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
@@ -43,6 +44,10 @@ document.body.insertAdjacentHTML('beforeend', `
   <div class="adm" id="aApp" hidden>
     <aside class="adm-side">
       <div class="adm-brand"><img src="${withV('/assets/img/logo.webp')}" alt=""><div><b>Panel de Reyna's</b><span id="aUser">Administración</span></div></div>
+      <!-- En el celular: botón "Menú" que abre la lista de secciones a un costado (en la computadora no se ve) -->
+      <button type="button" class="adm-menu" id="aMenu" aria-expanded="false" aria-controls="aSheet">${ico('menu')}<span id="aMenuTxt">Inicio</span><small>Menú</small></button>
+      <div class="adm-sheet" id="aSheet">
+      <div class="adm-sheet-h"><b>Menú</b><button type="button" class="x-a" data-amclose aria-label="Cerrar menú">${ico('x')}</button></div>
       <nav class="adm-nav" aria-label="Secciones del panel">
         <button type="button" data-view="home">${ico('home')}<span>Inicio</span></button>
         <button type="button" data-view="prod">${ico('prod')}<span>Productos</span><em id="cProd"></em></button>
@@ -54,6 +59,8 @@ document.body.insertAdjacentHTML('beforeend', `
         <button type="button" data-aclose>${ico('shop')}<span>Ver la tienda</span></button>
         <button type="button" id="aOut">${ico('out')}<span>Cerrar sesión</span></button>
       </div>
+      </div>
+      <div class="adm-scrim" data-amclose hidden></div>
     </aside>
 
     <main class="adm-main">
@@ -351,6 +358,13 @@ $('#aOut').addEventListener('click', () => {
 admin.querySelectorAll('[data-aclose]').forEach(b => b.addEventListener('click', adminClose));
 // Escape cierra primero el formulario de boleta (el de producto lo cierra portada.js)
 admin.addEventListener('keydown', e => { if (e.key === 'Escape' && !bModal.hidden){ e.stopPropagation(); bModal.hidden = true; } });
+// Menú del celular: la lista de secciones sale a un costado; se cierra al elegir una sección, con la X, tocando afuera o con Escape
+const aMenuBtn = $('#aMenu'), aScrim = admin.querySelector('.adm-scrim');
+const menuSet = open => { aApp.classList.toggle('menu-open', open); aScrim.hidden = !open; aMenuBtn.setAttribute('aria-expanded', String(open)); };
+aMenuBtn.addEventListener('click', () => menuSet(!aApp.classList.contains('menu-open')));
+admin.querySelectorAll('[data-amclose]').forEach(b => b.addEventListener('click', () => menuSet(false)));
+admin.querySelector('.adm-nav').addEventListener('click', e => { if (e.target.closest('[data-view]')) menuSet(false); });
+admin.addEventListener('keydown', e => { if (e.key === 'Escape' && aApp.classList.contains('menu-open')){ e.stopPropagation(); menuSet(false); } }, true);
 
 /* ---------- navegación ---------- */
 const VIEWS = {
@@ -366,6 +380,7 @@ function aGo(v){
   admin.querySelectorAll('.adm-nav [data-view]').forEach(b => b.toggleAttribute('aria-current', b.dataset.view === v));
   admin.querySelectorAll('[data-v]').forEach(s => { s.hidden = s.dataset.v !== v; });
   $('#vTitle').textContent = VIEWS[v][0]; $('#vHelp').textContent = VIEWS[v][1];
+  $('#aMenuTxt').textContent = VIEWS[v][0];
   if (v === 'txt') renderTexts();
   if (v === 'bill') renderBilling();
   admin.querySelector('.adm-main').scrollTop = 0;

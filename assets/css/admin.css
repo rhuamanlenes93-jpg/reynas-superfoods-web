@@ -55,6 +55,9 @@ select.a-in{padding-right:34px}
 .adm-brand span{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:160px}
 .adm-nav,.adm-foot{display:flex;flex-direction:column;gap:4px}
 .adm-foot{margin-top:auto;padding-top:14px;border-top:1px solid var(--line)}
+/* menú del celular: en la computadora no existe (la lista va siempre a la izquierda) */
+.adm-sheet{display:contents}
+.adm-menu,.adm-sheet-h,.adm-scrim{display:none}
 .adm-nav button,.adm-foot button{display:flex;align-items:center;gap:12px;height:46px;padding:0 12px;border-radius:12px;font-size:14.5px;font-weight:500;color:#3d453e;text-align:left;transition:background-color .2s,color .2s}
 .adm-nav button:hover,.adm-foot button:hover{background:#F4F1E8;color:var(--ink)}
 .adm-nav button[aria-current]{background:var(--green);color:#fff}
@@ -246,13 +249,23 @@ select.a-in{padding-right:34px}
 }
 @media (max-width:900px){
   .adm{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}
-  .adm-side{flex-direction:row;align-items:center;padding:10px 12px;gap:10px;border-right:0;border-bottom:1px solid var(--line);overflow-x:auto;overflow-y:hidden}
+  .adm-side{flex-direction:row;align-items:center;padding:10px 12px;gap:10px;border-right:0;border-bottom:1px solid var(--line);overflow:visible}
   .adm-brand{border:0;padding:0}
   .adm-brand div{display:none}
   .adm-brand img{width:38px;height:38px}
-  .adm-nav,.adm-foot{flex-direction:row;margin:0;padding:0;border:0}
-  .adm-nav button,.adm-foot button{height:40px;white-space:nowrap}
-  .adm-foot button span{display:none}
+  /* botón "Menú" con el nombre de la sección actual */
+  .adm-menu{display:flex;flex:1;min-width:0;align-items:center;gap:10px;height:44px;padding:0 14px;border-radius:12px;background:#F4F1E8;color:var(--ink);font-size:15px;font-weight:600}
+  .adm-menu span{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .adm-menu small{font-size:12.5px;font-weight:500;color:var(--muted)}
+  /* lista de secciones a un costado, en vertical */
+  .adm-sheet{display:flex;flex-direction:column;gap:14px;position:fixed;top:0;left:0;bottom:0;width:min(300px,86vw);z-index:70;background:#fff;padding:14px 14px 24px;overflow-y:auto;box-shadow:12px 0 40px rgba(20,24,20,.2);transform:translateX(-104%);visibility:hidden;transition:transform .22s ease,visibility .22s}
+  .menu-open .adm-sheet{transform:none;visibility:visible}
+  .adm-sheet-h{display:flex;align-items:center;justify-content:space-between;padding:2px 2px 10px 8px;border-bottom:1px solid var(--line);font-size:16px}
+  .adm-scrim:not([hidden]){display:block;position:fixed;inset:0;z-index:65;background:rgba(20,24,20,.38)}
+  .adm-nav,.adm-foot{flex-direction:column;margin:0;border:0}
+  .adm-foot{margin-top:auto;padding-top:14px;border-top:1px solid var(--line)}
+  .adm-nav button,.adm-foot button{height:46px;white-space:nowrap}
+  .adm-sheet .adm-nav-h{display:block}
   .adm-main{padding:22px 16px 120px}
   .tx{grid-template-columns:1fr}
   .tx-nav{position:static;flex-direction:row;overflow-x:auto}
@@ -269,7 +282,13 @@ select.a-in{padding-right:34px}
   .switch{align-items:flex-start}
   .pgrid-a{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}
 }
-@media (prefers-reduced-motion:reduce){.panel-a,.scrim-a,.savebar{animation:none}.stat:hover{transform:none}}
+@media (prefers-reduced-motion:reduce){.panel-a,.scrim-a,.savebar{animation:none}.stat:hover{transform:none}.adm-sheet{transition:none}}
+/* cuentas bancarias de "Datos del PDF": una fila por cuenta */
+.g-accs{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+.g-acc{display:grid;grid-template-columns:1fr 1.1fr 1.3fr 1fr 36px;gap:8px;align-items:center}
+.g-acc .a-in{height:40px;padding:0 10px;font-size:14px}
+.g-note.warn{background:#FFF6DB;border:1px solid #F0D98A;color:#5b4700}
+@media (max-width:860px){.g-acc{grid-template-columns:1fr 1fr;padding:10px;border:1px solid var(--line);border-radius:12px}.g-acc [data-adel]{grid-column:1 / -1;justify-self:end}}
 
 /* contraseña con ojito */
 .pw{position:relative;margin:-8px 0 0}

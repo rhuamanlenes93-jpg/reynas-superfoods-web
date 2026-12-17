@@ -556,6 +556,8 @@ let QSET = null, LOGO = '/assets/img/logo-512.png';
 fetch(LOGO).then(r => r.ok ? r.blob() : null).then(b => { if (!b) return; const fr = new FileReader(); fr.onload = () => { LOGO = fr.result; }; fr.readAsDataURL(b); }).catch(() => {});
 async function loadQSet(){ if (QSET) return QSET; try { const r = await T('quote_settings', 'select=value&id=eq.1'); QSET = r[0]?.value || {}; } catch { QSET = {}; } return QSET; }
 const qDefaults = () => { const e = typeof empresa === 'object' && empresa ? empresa : {}; const q = QSET || {}; return { email: q.email || e.correo || '', phone: q.phone || '', seller: q.seller || '', seller_email: q.seller_email || '' }; };
+// una fila de cuenta bancaria en "Datos del PDF"
+const accRow = (a = {}) => `<div class="g-acc"><input class="a-in" data-a="bank" list="gBanks" maxlength="60" placeholder="Banco (ej.: BCP)" aria-label="Banco" value="${esc(a.bank || '')}"><input class="a-in" data-a="type" maxlength="60" placeholder="Tipo (ej.: Cta. Cte. Soles, CCI)" aria-label="Tipo de cuenta" value="${esc(a.type || '')}"><input class="a-in" data-a="number" maxlength="40" placeholder="Número de cuenta" aria-label="Número de cuenta" value="${esc(a.number || '')}"><input class="a-in" data-a="note" maxlength="80" placeholder="Nota (opcional)" aria-label="Nota" value="${esc(a.note || '')}"><button class="btn icon" type="button" data-adel aria-label="Quitar cuenta">${ico('x')}</button></div>`;
 const parseAccounts = t => String(t || '').split('\n').map(l => l.split('|').map(x => x.trim())).filter(x => x[0]).map(([bank, type, number, note]) => ({ bank, type: type || '', number: number || '', note: note || '' }));
 const accountsText = a => (a || []).map(x => [x.bank, x.type, x.number, x.note].filter((v, i) => v || i < 3).join(' | ')).join('\n');
 // subtotal (sin IGV) − descuento = base; IGV 18 % opcional sobre la base
@@ -696,7 +698,7 @@ function letras(n, cur){
 async function renderQuo(){
   const box = $('#gv_quo'); let sel = 'todas', rows = [], clients = [];
   box.innerHTML = `<div class="bar g-top"><label class="srch">${ico('search')}<input type="search" placeholder="Buscar por cliente o número…" data-gq aria-label="Buscar cotizaciones"></label>
-    <button class="btn sec" type="button" data-gqset>Datos del PDF</button><button class="btn pri" type="button" data-gnew>${ico('plus')}Nueva cotización</button></div>` + '<div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>';
+    <button class="btn sec" type="button" data-gqset>Datos del PDF</button><button class="btn pri" type="button" data-gnew>${ico('plus')}Nueva cotización</button></div>` + '<div data-gaccw></div><div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>';
   const row = r => {
     const acts = [];
     if (['pendiente','aceptada'].includes(r.status)) acts.push('<button type="button" data-gedit>Editar</button>');
@@ -712,6 +714,10 @@ async function renderQuo(){
   };
   const draw = () => {
     const q = norm(box.querySelector('[data-gq]').value.trim());
+    // si no hay cuentas bancarias guardadas, las cotizaciones salen sin ellas: se avisa
+    box.querySelector('[data-gaccw]').innerHTML = QSET && !(QSET.accounts || []).length ? (typeof aRole !== 'undefined' && aRole === 'staff'
+      ? '<p class="g-note warn">Las cotizaciones todavía no muestran las cuentas bancarias. Pídele a la administradora que las agregue en “Datos del PDF”.</p>'
+      : '<p class="g-note warn">Tus cotizaciones todavía <b>no muestran tus cuentas bancarias</b>. <button type="button" class="lnk" data-gaccgo>Agrégalas aquí</button> (solo una vez).</p>') : '';
     box.querySelector('[data-gchips]').innerHTML = rows.length ? chipsHTML([['todas', 'Todas', rows.length], ...Object.entries(QST).map(([k, v]) => [k, v[1] + 's', rows.filter(r => r.status === k).length, v[2]])], sel) : '';
     const rs = rows.filter(r => (sel === 'todas' || r.status === sel) && (!q || norm(`${r.code} ${r.customer_name || ''} ${r.customer_doc || ''}`).includes(q)));
     box.querySelector('[data-glist]').innerHTML = !rows.length ? emptyHTML(SVG('<path d="M7 3h8l4 4v14H7z"/><path d="M15 3v4h4"/><path d="M10 12h6M10 16h6"/>'), 'Todavía no hay cotizaciones', 'Arma un presupuesto con tus productos, descárgalo en PDF y envíalo por WhatsApp. Si el cliente acepta, lo pasas a boleta o factura con un clic.', 'Nueva cotización')
@@ -727,11 +733,22 @@ async function renderQuo(){
       <label class="af">Teléfono / WhatsApp<input class="a-in" name="phone" maxlength="30" value="${esc(d.phone)}"></label>
       <label class="af">Vendedor (firma)<input class="a-in" name="seller" maxlength="120" value="${esc(d.seller)}" placeholder="Ej.: Flor Huamán"></label>
       <label class="af">Correo del vendedor<input class="a-in" name="seller_email" type="email" maxlength="120" value="${esc(d.seller_email)}"></label>
-      <label class="af span2">Cuentas bancarias (una por línea)<textarea class="a-in" name="acc" rows="4" maxlength="1500" placeholder="BCP | Cta. Cte. Soles | 194-0000000-0-00&#10;BCP | CCI | 002-194-000000000000-00&#10;Banco de la Nación | Cta. Cte. | 00-000-000000 | Solo para detracción">${esc(accountsText(QSET.accounts))}</textarea><small>Formato: banco | tipo de cuenta | número | nota (opcional).</small></label></div>`, async () => {
-      const v = { email: gForm.email.value.trim(), phone: gForm.phone.value.trim(), seller: gForm.seller.value.trim(), seller_email: gForm.seller_email.value.trim(), accounts: parseAccounts(gForm.acc.value) };
+      </div>
+      <h3 class="sub">Cuentas bancarias</h3><p class="hint">Salen en cada cotización para que tu cliente te pague. Agrega una fila por cuenta (también el CCI y la de detracción si quieres).</p>
+      <datalist id="gBanks">${['BCP','Interbank','BBVA','Scotiabank','Banco de la Nación','BanBif','Banco Pichincha','Caja Arequipa','Yape','Plin'].map(b => `<option value="${b}">`).join('')}</datalist>
+      <div class="g-accs" data-accs>${((QSET.accounts || []).length ? QSET.accounts : [{}]).map(accRow).join('')}</div>
+      <button class="btn ghost sm" type="button" data-aadd>${ico('plus')}Agregar cuenta</button>`, async () => {
+      const accounts = [...gForm.querySelectorAll('[data-accs] .g-acc')].map(r => Object.fromEntries(['bank', 'type', 'number', 'note'].map(k => [k, r.querySelector(`[data-a="${k}"]`).value.trim()])))
+        .filter(a => a.bank || a.type || a.number || a.note);
+      if (accounts.some(a => !a.bank)) return bad('Escribe el banco de cada cuenta (por ejemplo BCP).');
+      if (accounts.some(a => !a.number)) return bad('Escribe el número de cada cuenta.');
+      const v = { email: gForm.email.value.trim(), phone: gForm.phone.value.trim(), seller: gForm.seller.value.trim(), seller_email: gForm.seller_email.value.trim(), accounts };
       await sb('/rest/v1/quote_settings?on_conflict=id', { method:'POST', auth:true, prefer:'resolution=merge-duplicates,return=minimal', body:{ id:1, value:v, updated_at:new Date().toISOString() } });
-      QSET = v; aMsg('Listo: los datos del PDF quedaron guardados.'); return true;
+      QSET = v; aMsg(accounts.length ? `Listo: ${accounts.length === 1 ? 'la cuenta ya sale' : 'las ' + accounts.length + ' cuentas ya salen'} en tus cotizaciones.` : 'Listo: los datos del PDF quedaron guardados.'); draw(); return true;
     }, 'Guardar datos');
+    const accBox = gForm.querySelector('[data-accs]');
+    gForm.querySelector('[data-aadd]').addEventListener('click', () => { accBox.insertAdjacentHTML('beforeend', accRow()); accBox.lastElementChild.querySelector('input').focus(); });
+    accBox.addEventListener('click', e => { const b = e.target.closest('[data-adel]'); if (!b) return; b.closest('.g-acc').remove(); if (!accBox.children.length) accBox.insertAdjacentHTML('beforeend', accRow()); });
   };
 
   const open = (r, copy) => {
@@ -791,6 +808,7 @@ async function renderQuo(){
 
   box.querySelector('[data-gq]').addEventListener('input', draw);
   box.querySelector('[data-gqset]').addEventListener('click', openSettings);
+  box.querySelector('[data-gaccw]').addEventListener('click', e => { if (e.target.closest('[data-gaccgo]')) openSettings(); });
   box.addEventListener('click', async e => {
     if (e.target.closest('[data-gnew]')) return open(null);
     const ch = e.target.closest('[data-chip]'); if (ch){ sel = ch.dataset.chip; return draw(); }
