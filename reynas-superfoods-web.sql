@@ -955,3 +955,44 @@ begin
 end $$;
 revoke all on function public.next_nc_number(text) from public, anon, authenticated;
 grant execute on function public.next_nc_number(text) to service_role;
+
+-- 31. Fichas técnicas de producto terminado y certificados de calidad (COA) (aplicado 18/12/2026). Solo administradores.
+--     El contenido (características, envase, almacenamiento, tablas del certificado) va en "data" para poder crecer sin migraciones.
+create table public.tech_sheets (
+  id bigint generated always as identity primary key,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  code text not null check (length(btrim(code)) between 3 and 40),
+  product_name text not null check (length(btrim(product_name)) between 2 and 200),
+  product_id uuid references public.products(id) on delete set null,
+  version text not null default '01' check (length(version) <= 10),
+  revision text not null default '00' check (length(revision) <= 10),
+  approved_on date,
+  data jsonb not null default '{}'::jsonb check (jsonb_typeof(data) = 'object' and pg_column_size(data) < 60000),
+  active boolean not null default true
+);
+create unique index tech_sheets_code_key on public.tech_sheets (upper(btrim(code)));
+create index tech_sheets_product_idx on public.tech_sheets (product_id);
+
+create table public.quality_certs (
+  id bigint generated always as identity primary key,
+  created_at timestamptz not null default now(),
+  code text not null check (length(btrim(code)) between 3 and 40),
+  date date not null default ((now() at time zone 'America/Lima'))::date,
+  sheet_id bigint references public.tech_sheets(id) on delete set null,
+  product_name text not null check (length(btrim(product_name)) between 2 and 200),
+  lot text check (length(lot) <= 60),
+  data jsonb not null default '{}'::jsonb check (jsonb_typeof(data) = 'object' and pg_column_size(data) < 60000),
+  status text not null default 'emitido' check (status in ('emitido', 'anulado'))
+);
+create unique index quality_certs_code_key on public.quality_certs (upper(btrim(code)));
+create index quality_certs_sheet_idx on public.quality_certs (sheet_id);
+
+alter table public.tech_sheets enable row level security;
+alter table public.quality_certs enable row level security;
+create policy tech_sheets_admin on public.tech_sheets for all to authenticated
+  using ((select private.is_admin())) with check ((select private.is_admin()));
+create policy quality_certs_admin on public.quality_certs for all to authenticated
+  using ((select private.is_admin())) with check ((select private.is_admin()));
+revoke all on public.tech_sheets, public.quality_certs from anon;
+grant select, insert, update, delete on public.tech_sheets, public.quality_certs to authenticated;

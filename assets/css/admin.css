@@ -637,3 +637,9 @@ select.a-in{padding-right:34px}
 .g-gmsg{display:block;max-width:240px;margin-top:4px;font-size:11.5px;color:var(--muted);line-height:1.3}
 /* aviso de versión nueva */
 .upd-bar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:10000;display:flex;gap:14px;align-items:center;background:var(--ink);color:#fff;padding:10px 12px 10px 18px;border-radius:14px;box-shadow:0 12px 32px rgba(0,0,0,.22);font-size:14px;max-width:calc(100vw - 24px)}
+/* calidad: filas de características (ficha técnica: 2 columnas; certificado: 3) */
+.q-rows{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
+.q-row{display:grid;gap:6px;align-items:center}.q-row.c2{grid-template-columns:minmax(0,1fr) minmax(0,1.7fr) 36px}.q-row.c3{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,.9fr) 36px}
+.q-row .a-in{height:40px;padding:0 10px;font-size:14px}
+.g-row.off{opacity:.62}
+@media (max-width:860px){.q-row.c3{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 36px;padding:8px;border:1px solid var(--line);border-radius:12px}.q-row.c3 input:first-child{grid-column:1 / 3}.q-row.c3 [data-qdel]{grid-column:3;grid-row:1}}

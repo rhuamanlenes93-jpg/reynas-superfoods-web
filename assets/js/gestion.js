@@ -562,7 +562,9 @@ const ACC_TYPES = [['Cuenta corriente', 'Cuenta corriente'], ['Cuenta de ahorros
 // tipo escrito a mano en la versión anterior -> opción de la lista
 const accType = t => { const s = String(t || ''); return /cci|interban/i.test(s) ? 'CCI' : /detrac/i.test(s) ? 'Cuenta de detracción' : /ahorro/i.test(s) ? 'Cuenta de ahorros' : /corriente|cte/i.test(s) ? 'Cuenta corriente' : /yape|plin|celular/i.test(s) ? 'Celular' : s; };
 const accCur = a => a.currency || (/d[oó]lar|usd|us\$/i.test(a.type || '') ? 'USD' : 'PEN');
-const accLabel = a => [a.type, a.currency && a.type !== 'Celular' ? (a.currency === 'USD' ? 'Dólares' : 'Soles') : ''].filter(Boolean).join(' · ');
+// versión corta para el PDF (todo en una línea): "Cta. corriente · S/"
+const accShort = a => [({ 'Cuenta corriente': 'Cta. corriente', 'Cuenta de ahorros': 'Cta. ahorros', 'Cuenta de detracción': 'Cta. detracción' })[a.type] || a.type,
+  a.currency && a.type !== 'Celular' ? (a.currency === 'USD' ? 'US$' : 'S/') : ''].filter(Boolean).join(' · ');
 const accOpt = (v, t, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(t)}</option>`;
 const accRow = (a = {}) => {
   const bank = a.bank || '', known = !bank || BANKS.includes(bank), type = accType(a.type), cur = accCur(a);
@@ -596,7 +598,7 @@ const DOC_CSS = `:root{--a:#2F6B35;--b:#3E8A43;--soft:#EAF4E4;--ink:#1F2A21;--mu
   .tot{display:grid;grid-template-columns:1fr 1fr;gap:4px}.tot span{background:var(--soft);border-radius:8px;padding:4px 9px}.tot b{border:1px solid var(--line);border-radius:8px;padding:4px 9px;text-align:right;font-weight:400}
   .tot .T{background:var(--a);color:#fff;font-weight:700;font-size:13px}.tot .TV{border:1.6px solid var(--a);background:var(--soft);color:var(--a);font-weight:700;font-size:13px}
   .g2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}.cbox{border:1.4px solid var(--line);border-radius:10px;overflow:hidden}.cbox h4{margin:0;background:var(--b);color:#fff;padding:6px 11px;font-size:11.5px;font-weight:400}.cbox div{padding:9px 11px;line-height:1.6}.cbox i{font-style:normal;color:var(--mut)}
-  .cbox table td{padding:2px 12px 2px 0}.sig{display:grid;grid-template-columns:1fr 1fr;gap:70px;margin-top:56px;text-align:center}.sig div{border-top:1px solid var(--mut);padding-top:6px;color:var(--mut)}
+  .cbox table td{padding:2px 12px 2px 0}.acc div{padding:6px 11px;line-height:1.3}.acc table{border-collapse:collapse}.acc td{padding:1.5px 12px 1.5px 0;white-space:nowrap}.acc td:last-child{padding-right:0}.acc i{font-size:10.5px}.sig{display:grid;grid-template-columns:1fr 1fr;gap:70px;margin-top:56px;text-align:center}.sig div{border-top:1px solid var(--mut);padding-top:6px;color:var(--mut)}
   .foot{margin-top:28px;text-align:right;color:#666;font-size:10.5px;line-height:1.6}
   .bar{position:fixed;bottom:14px;right:14px}.bar button{font:inherit;padding:8px 14px;border-radius:8px;border:0;background:var(--a);color:#fff;cursor:pointer}
   *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -611,9 +613,9 @@ function docHead(title, tipo, numero, over = {}){
   const mail = c.email || e.correo || '', pd = String(c.phone || '').replace(/\D/g, '');
   if (/^9\d{8}$/.test(pd)) c.phone = pd.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3');
   const wa = String(window.REYNAS?.whatsapp || '').replace(/^51/, ''); if (!c.phone && /^9\d{8}$/.test(wa)) c.phone = wa.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3');
-  return { rs, ruc, html: `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${DOC_CSS}</style></head><body><div class="bar"><button type="button" data-print>Imprimir o guardar PDF</button></div>
+  return { rs, ruc, html: `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${DOC_CSS}${over.css || ''}</style></head><body><div class="bar"><button type="button" data-print>Imprimir o guardar PDF</button></div>
     <div class="hd"><img src="${LOGO.startsWith('data:') ? LOGO : location.origin + LOGO}" alt="Reyna's Superfoods"><div class="co"><b>${esc(rs)}</b>${dir.map(x => esc(x)).join('<br>')}${c.phone ? `<br>Cel: ${esc(c.phone)}` : ''}${mail ? `<br>${esc(mail)}` : ''}</div>
-    <div class="box"><div class="r">${ruc ? 'RUC: ' + esc(ruc) : '&nbsp;'}</div><div class="t">${tipo}</div><div class="n">Nro. ${esc(numero)}</div></div></div>` };
+    <div class="box"><div class="r">${ruc ? 'RUC: ' + esc(ruc) : '&nbsp;'}</div><div class="t">${tipo}</div><div class="n">${over.numLabel || 'Nro.'} ${esc(numero)}</div>${over.boxExtra || ''}</div></div>` };
 }
 function printQuote(r){
   const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver la cotización.', 'err'); return; }
@@ -632,9 +634,9 @@ function printQuote(r){
     <table class="it"><tr><th>Ítem</th><th>Descripción</th><th>Cantidad</th><th>U.M.</th><th>Precio Unit.</th><th>Importe</th></tr>
     ${r.items.map((i, n) => `<tr${n === r.items.length - 1 && fill ? ' class="f"' : ''}><td class="c">${n + 1}</td><td>${esc(String(i.name || '').toUpperCase())}</td><td class="r">${S2(Number(i.qty) || 0)}</td><td class="c">${esc(i.unit || 'NIU')}</td><td class="r">${S2(Number(i.price) || 0)}</td><td class="r">${S2((Number(i.qty) || 0) * (Number(i.price) || 0))}</td></tr>`).join('')}</table>
     <div class="son"><b>SON:</b>${esc(letras(Number(r.total) || 0, r.currency))}</div>
-    <div class="bt"><div class="obs"><b>Observaciones:</b>${r.notes ? `<p>${esc(r.notes)}</p>` : ''}<p>${r.with_igv !== false ? 'Precios unitarios sin IGV; el IGV se suma en el total.' : 'Precios con IGV incluido.'}</p><p class="web">${esc(location.host)}</p></div>
+    <div class="bt"><div class="obs"><b>Observaciones:</b>${r.notes ? `<p>${esc(r.notes)}</p>` : ''}<p>${r.with_igv !== false ? 'Precios unitarios sin IGV; el IGV se suma en el total.' : 'Precio unitario sin IGV.'}</p><p class="web">${esc(location.host)}</p></div>
     <div class="tot"><span>Subtotal</span><b>${m(sub)}</b>${disc ? `<span>Descuento</span><b>− ${m(disc)}</b>` : ''}${r.with_igv !== false ? `<span>IGV (18 %)</span><b>${m(igv)}</b>` : ''}<span class="T">TOTAL</span><b class="TV">${m(r.total)}</b></div></div>
-    <div class="g2">${accs.length ? `<div class="cbox"><h4>Cuentas para el pago</h4><div><table>${accs.map(a => `<tr><td><b>${esc(a.bank)}</b></td><td>${esc(accLabel(a))}</td><td>${esc(a.number)}${a.note ? ` <i>${esc(a.note)}</i>` : ''}</td></tr>`).join('')}</table></div></div>` : ''}
+    <div class="g2">${accs.length ? `<div class="cbox acc"><h4>Cuentas para el pago</h4><div><table>${accs.map(a => `<tr><td><b>${esc(a.bank)}</b> <i>${esc(accShort(a))}</i></td><td>${esc(a.number)}${a.note ? ` <i>${esc(a.note)}</i>` : ''}</td></tr>`).join('')}</table></div></div>` : ''}
     <div class="cbox"><h4>Condiciones</h4><div>Validez de la oferta: ${r.valid_days != null ? r.valid_days + ' días' : 'hasta ' + until}<br>Pago: ${r.payment_type === 'credito' ? 'al crédito' : 'al contado'}<br>${c.seller ? 'Atendido por: ' + esc(c.seller) + (c.seller_email ? ' · ' + esc(c.seller_email) : '') : 'Precios sujetos a stock'}</div></div></div>
     <div class="foot">Gracias por su preferencia<br>Cotización sin valor tributario</div></body></html>`);
   w.document.close(); wirePrint(w);
@@ -840,11 +842,12 @@ async function renderQuo(){
       if (e.target.closest('[data-gdup]')) open(r, true);
       if (e.target.closest('[data-gprint]')) printQuote(r);
       if (e.target.closest('[data-gbill]')){
-        // en la cotización los precios van sin IGV: pasan como "valor unitario" (igual que SUNAT), con el descuento repartido
+        // en la cotización los precios van sin IGV aunque se haya quitado el IGV (así lo confirmó Reyna el 18/12):
+        // pasan como "valor unitario" (igual que SUNAT), con el descuento repartido
         const sub = r.subtotal ?? lineTotal(r.items), f = sub > 0 ? Math.max(0, 1 - (Number(r.discount) || 0) / sub) : 1;
         openBill({ code: r.code, customer_name: r.customer_name || '', cdt: r.customer_doc_type && r.customer_doc_type !== 'ninguno' ? r.customer_doc_type : (r.customer_doc_type || 'dni'), cdoc: r.customer_doc || '',
           doc: r.customer_doc_type === 'ruc' ? 'factura' : 'boleta', currency: r.currency || 'PEN', pago: r.payment_type,
-          items: r.items.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, pid: i.pid, value: r.with_igv === false ? Math.round(i.price * f / 1.18 * 1e6) / 1e6 : Math.round(i.price * f * 1e6) / 1e6, igv: 'gravado' })) });
+          items: r.items.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, pid: i.pid, value: Math.round(i.price * f * 1e6) / 1e6, igv: 'gravado' })) });
         if (r.status === 'pendiente'){ await UPD('quotes', r.id, { status:'aceptada' }); r.status = 'aceptada'; draw(); }
         aMsg(`La cotización ${r.code} se copió a la ${r.customer_doc_type === 'ruc' ? 'factura' : 'boleta'}. Revisa y toca “Emitir”.`);
       }
@@ -1352,6 +1355,263 @@ async function renderOc(){
   await load();
 }
 
+/* ---------- Calidad: fichas técnicas y certificados de calidad (contenido de los modelos de Reyna, diseño verde aprobado) ---------- */
+let SHEETS = [], CERTS = [], PENDING_CERT = null;
+const loadSheets = async () => (SHEETS = await T('tech_sheets', 'select=*&order=product_name.asc'));
+const loadCerts = async () => (CERTS = await T('quality_certs', 'select=*&order=created_at.desc&limit=2000'));
+const UP = s => String(s || '').toUpperCase();
+const cap = s => { const t = String(s || '').trim().toLowerCase(); return t ? t[0].toUpperCase() + t.slice(1) : ''; };
+const dmyS = d => d ? String(d).slice(0, 10).split('-').reverse().join('/') : '';
+const nl = t => esc(t || '').replace(/\n/g, '<br>');
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const fv = k => String(gForm.querySelector(`[name="${k}"]`)?.value ?? '').trim();
+// campo del formulario (o.ta = texto largo)
+const qf = (k, l, v, o = {}) => o.ta
+  ? `<label class="af${o.half ? '' : ' span2'}">${l}<textarea class="a-in" name="${k}" rows="${o.rows || 2}" maxlength="${o.max || 1500}"${o.ph ? ` placeholder="${esc(o.ph)}"` : ''}>${esc(v ?? '')}</textarea>${o.help ? `<small>${o.help}</small>` : ''}</label>`
+  : `<label class="af${o.span ? ' span2' : ''}">${l}<input class="a-in" name="${k}"${o.type ? ` type="${o.type}"` : ''} maxlength="${o.max || 200}" value="${esc(v ?? '')}"${o.ph ? ` placeholder="${esc(o.ph)}"` : ''}>${o.help ? `<small>${o.help}</small>` : ''}</label>`;
+// filas editables (características): 2 columnas en la ficha, 3 en el certificado
+const qRow = (ph, r = []) => `<div class="q-row c${ph.length}">${ph.map((p, i) => `<input class="a-in" maxlength="160" value="${esc(r[i] || '')}" placeholder="${esc(p)}" aria-label="${esc(p)}">`).join('')}<button class="btn icon" type="button" data-qdel aria-label="Quitar fila">${ico('x')}</button></div>`;
+const qRows = (key, rows, ph) => `<div class="q-rows" data-qr="${key}" data-ph="${esc(ph.join('|'))}">${(rows && rows.length ? rows : [[]]).map(r => qRow(ph, r)).join('')}</div><button class="btn ghost sm" type="button" data-qadd="${key}">${ico('plus')}Agregar fila</button>`;
+const readQ = key => [...gForm.querySelectorAll(`[data-qr="${key}"] .q-row`)].map(r => [...r.querySelectorAll('input')].map(i => i.value.trim())).filter(a => a.some(Boolean));
+gForm.addEventListener('click', e => {
+  const a = e.target.closest('[data-qadd]');
+  if (a){ const b = gForm.querySelector(`[data-qr="${a.dataset.qadd}"]`), ph = b.dataset.ph.split('|'); b.insertAdjacentHTML('beforeend', qRow(ph)); b.lastElementChild.querySelector('input').focus(); return; }
+  const x = e.target.closest('[data-qdel]'); if (!x) return;
+  const b = x.closest('.q-rows'); x.closest('.q-row').remove(); if (!b.children.length) b.insertAdjacentHTML('beforeend', qRow(b.dataset.ph.split('|')));
+});
+
+// textos de partida: los de la ficha F-SGCIA-RS-121 de Reyna
+const SHEET_DEF = {
+  sensory: [['Aspecto', 'Polvo'], ['Color', ''], ['Olor', 'Característico libre de olores extraños'], ['Sabor', 'Característico libre de sabores extraños']],
+  physchem: [['Humedad', '< 10%'], ['Granulometría', '80 mesh']], conservation: 'Deshidratado',
+  storage: 'Debe almacenarse en sitios secos, frescos y en condiciones normales de almacenamiento a humedad relativa menor a 70% y temperaturas menores a 20 ºC. Evitar exponer al sol y/o fuentes de calor.',
+  pack1: 'Envase bolsa de polietileno transparente de alta densidad (Presentación 10 kg).', pack2: 'Bolsas de papel kraft o cajas bicapa de 10 kg (opcional).',
+  shelf: 'Tiempo de vida útil 2 años desde su fecha de elaboración, en empaque original y en condiciones adecuadas de almacenamiento, libre de humedad y alejado de fuentes de calor.',
+  labeling: 'Nombre del producto.\nNombre y dirección de la empresa.\nIngredientes.\nFecha de vencimiento.\nLote.\nContenido neto.',
+  distribution: 'Este producto se distribuye a nivel de exportación en contenedores y localmente al granel en vehículos adecuados para el transporte de alimentos.',
+  usage: 'Producto destinado para el consumo como insumo para batidos, barras energéticas u otros fines para la industria alimentaria.',
+  consumer: 'Público en general', made_by: 'Equipo CALIDAD', approved_by: 'G. G', origin: 'Perú',
+};
+// el certificado sale de la ficha, o del último certificado de ese producto (solo cambia el lote)
+const certFromSheet = s => {
+  const last = CERTS.find(c => c.sheet_id === s.id && c.status !== 'anulado');
+  if (last){ const { production, quantity, ...keep } = last.data || {}; return { product_name: last.product_name, data: keep }; }
+  const d = s.data || {}, shelf = (String(d.shelf || '').match(/\d+\s*(?:años?|meses|mes)/i) || [''])[0];
+  return { product_name: cap(s.product_name), data: { sci: d.sci || '', part: d.part || '', origin: d.origin || 'Perú', shelf, storage: d.storage || '',
+    packaging: (t => t ? `${t[0].toUpperCase()}${t.slice(1)} (envase primario)` : '')(String(d.pack1 || '').replace(/\.$/, '').replace(/\s*\(presentaci[oó]n[^)]*\)/i, '').replace(/^envase\s+/i, '').trim()),
+    org: (d.sensory || []).map(([k, v]) => [/^aspecto$/i.test(k) ? 'Apariencia' : k, v, 'Conforme']), fq: (d.physchem || []).map(([k, v]) => [k, v, 'Conforme']) } };
+};
+// siguiente número: continúa la numeración de Reyna (su último en papel: COA-00491-2026)
+const nextCertCode = () => { const y = new Date(Date.now() - 5 * 3600e3).getUTCFullYear(), ns = CERTS.map(c => +(String(c.code).match(/^COA-(\d+)-\d{4}$/i) || [])[1]).filter(Boolean);
+  return `COA-${String(ns.length ? Math.max(...ns) + 1 : 492).padStart(5, '0')}-${y}`; };
+
+const QC_CSS = `.wm{position:fixed;left:50%;top:56%;transform:translate(-50%,-50%) rotate(-55deg);font:700 56px/1 Arial,Helvetica,sans-serif;color:#7DB86B;opacity:.12;white-space:nowrap;pointer-events:none;z-index:0;letter-spacing:3px}
+  .hd,.qt,table,.q-h,.cbox,.q-sig,.q-end{position:relative;z-index:1}
+  .box .vx{margin-top:7px;padding-top:7px;border-top:1px solid #A9D09A;font-size:11px;color:var(--mut);line-height:1.45}
+  .qt{margin:22px 0 2px;text-align:center}.qt h1{margin:0;font-size:20px;letter-spacing:.6px;color:var(--a)}.qt .anul{margin:6px 0 0;color:#B3261E;font-weight:700;letter-spacing:3px}
+  table.qk{width:100%;border-collapse:separate;border-spacing:0;border:1.4px solid var(--line);border-radius:10px;overflow:hidden;margin-top:14px}
+  table.qk th{width:30%;text-align:left;background:var(--soft);color:var(--a);font-weight:700;padding:5px 10px;vertical-align:top;border-top:1px solid #D6EACC;font-size:10.5px;text-transform:uppercase;letter-spacing:.2px}
+  table.qk td{padding:5px 10px;border-top:1px solid #D6EACC;border-left:1px solid #D6EACC;vertical-align:top;line-height:1.45;background:rgba(255,255,255,.55)}
+  table.qk tr:first-child>*{border-top:0}table.qk p{margin:0 0 2px}.q-sub{font-weight:700;color:var(--a);margin:0 0 1px}.q-kv+.q-sub{margin-top:5px}
+  .q-kv{display:grid;grid-template-columns:96px 1fr;column-gap:8px}
+  .q-h{margin:16px 0 0;font-size:12.5px;color:var(--a)}table.q3{margin-top:6px}table.q3 td{text-align:center;padding:3px 6px;background:rgba(255,255,255,.55)}
+  .q-st{margin-top:16px}.q-st div{line-height:1.45}
+  .q-sig{display:grid;grid-template-columns:1fr 1fr;margin-top:36px;border:1.4px solid var(--line);border-radius:10px;overflow:hidden;text-align:center}
+  .q-sig div{padding:0 10px 7px;border-left:1px solid #D6EACC}.q-sig div:first-of-type{border-left:0}.q-sig span{display:block;background:var(--soft);color:var(--a);font-weight:700;margin:0 -10px 6px;padding:5px}
+  .q-sig p{grid-column:1 / -1;margin:0;padding:6px;border-top:1px solid #D6EACC;font-style:italic;font-weight:700;font-size:10.5px;color:var(--mut)}
+  .fk .qt{margin:14px 0 0}.fk .qt h1{font-size:18px}.fk table.qk{margin-top:10px}.fk table.qk th{padding:4px 9px}.fk table.qk td{padding:3.5px 9px;line-height:1.3;font-size:11.3px}.fk .q-sig{margin-top:20px}
+  .q-sig,.q-st,table.q3{break-inside:avoid}
+  .q-end{display:flex;justify-content:space-between;align-items:flex-end;margin-top:24px;gap:20px}.q-firma{border-top:1px solid var(--mut);padding-top:6px;min-width:220px;text-align:center}.q-firma small{display:block;color:var(--mut)}`;
+
+function printSheet(s){
+  const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver la ficha técnica.', 'err'); return; }
+  const d = s.data || {}, sci = String(d.sci || '').trim();
+  const it = t => { const x = nl(t); return sci ? x.replace(new RegExp(escRe(esc(sci)), 'gi'), m => `<i>${m}</i>`) : x; };
+  const kv = rows => (rows || []).filter(r => r[0] || r[1]).map(([k, v]) => `<div class="q-kv"><span>${esc(k)}:</span><span>${esc(v)}</span></div>`).join('');
+  const H = docHead(`Ficha técnica ${s.code} ${s.product_name}`, 'FICHA TÉCNICA DE PRODUCTO TERMINADO', s.code, { numLabel: 'Código:', css: QC_CSS,
+    boxExtra: `<div class="vx">Versión: ${esc(s.version)} · Revisión: ${esc(s.revision)}${s.approved_on ? `<br>Fecha de aprobación: ${dmyS(s.approved_on)}` : ''}</div>` });
+  const rows = [
+    ['Nombre del producto', `<b>${esc(UP(s.product_name))}</b>`], ['Descripción', it(d.description)], ['Composición', nl(d.composition)],
+    ['Características sensoriales y fisicoquímicas', (kv(d.sensory) ? `<div class="q-sub">Sensoriales</div>${kv(d.sensory)}` : '') + (kv(d.physchem) ? `<div class="q-sub">Características fisicoquímicas</div>${kv(d.physchem)}` : '')],
+    ['Método de conservación', nl(d.conservation)], ['Condiciones de almacenamiento y distribución', nl(d.storage)],
+    ['Presentación y características del envase y embalaje', [d.pack1 && `<p><u>Envase primario:</u> ${esc(d.pack1)}</p>`, d.pack2 && `<p><u>Envase secundario:</u> ${esc(d.pack2)}</p>`].filter(Boolean).join('')],
+    ['Vida útil del producto', nl(d.shelf)], ['Etiquetado y rotulado', nl(d.labeling)], ['Sistema de distribución', nl(d.distribution)],
+    ['Forma de uso', nl(d.usage)], ['Público consumidor', nl(d.consumer)],
+  ].filter(([, v]) => v);
+  w.document.write(H.html + `<div class="wm">${esc(H.rs)}</div><div class="fk">
+    <div class="qt"><h1>${esc(UP(s.product_name))}</h1></div>
+    <table class="qk">${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join('')}</table>
+    <div class="q-sig"><div><span>Elaborado por</span>${esc(d.made_by || '')}</div><div><span>Aprobado por</span>${esc(d.approved_by || '')}</div><p>Prohibida su reproducción total o parcial sin autorización de la Gerencia</p></div>
+    </div></body></html>`);
+  w.document.close(); wirePrint(w);
+}
+function printCert(c){
+  const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver el certificado.', 'err'); return; }
+  const d = c.data || {}, H = docHead(`Certificado de calidad ${c.code} ${c.product_name}`, 'CERTIFICADO DE CALIDAD', c.code, { css: QC_CSS });
+  const info = [['N° certificado', esc(c.code)], ['Producto', esc(c.product_name)], ['Nombre científico', d.sci ? `<i>${esc(d.sci)}</i>` : ''], ['Parte utilizada', esc(d.part)],
+    ['Origen', esc(d.origin)], ['Número de lote', esc(c.lot)], ['F. producción', esc(d.production)], ['Vida útil', esc(d.shelf)], ['Empaque', esc(d.packaging)], ['Cantidad', esc(d.quantity)]].filter(([, v]) => v);
+  const tbl = (h, rows) => `<table class="it q3"><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(r => `<tr>${h.map((_, i) => `<td>${esc(r[i] || '')}</td>`).join('')}</tr>`).join('')}</table>`;
+  w.document.write(H.html + `<div class="wm">${esc(H.rs)}</div>
+    <div class="qt"><h1>${esc(UP(c.product_name))}</h1>${c.status === 'anulado' ? '<p class="anul">ANULADO</p>' : ''}</div>
+    <table class="qk">${info.map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join('')}</table>
+    ${d.org?.length ? `<h3 class="q-h">Características organolépticas</h3>${tbl(['Parámetro', 'Especificación', 'Resultado'], d.org)}` : ''}
+    ${d.fq?.length ? `<h3 class="q-h">Características fisicoquímicas</h3>${tbl(['Prueba', 'Especificación', 'Resultado'], d.fq)}` : ''}
+    ${d.storage ? `<div class="cbox q-st"><h4>Condiciones de almacenamiento</h4><div>${nl(d.storage)}</div></div>` : ''}
+    <div class="q-end"><span><b>Fecha:</b> ${dmyS(c.date)}</span>${d.signer ? `<div class="q-firma">${esc(d.signer)}<small>Control de calidad</small></div>` : ''}</div>
+    </body></html>`);
+  w.document.close(); wirePrint(w);
+}
+
+async function renderFic(){
+  const box = $('#gv_fic');
+  box.innerHTML = topBar('Buscar por producto o código…', 'Nueva ficha técnica') + '<div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>';
+  const row = s => { const n = CERTS.filter(c => c.sheet_id === s.id).length;
+    return `<article class="g-row g-row-c" data-id="${s.id}">
+      <div class="g-row-id"><b>${esc(s.code)}</b><small>Versión ${esc(s.version)} · Rev. ${esc(s.revision)}</small></div>
+      <div class="g-row-main"><b>${esc(UP(s.product_name))}</b><small>${[s.data?.sci && `<i>${esc(s.data.sci)}</i>`, 'actualizada el ' + fDate(s.updated_at), n && `${n} ${n === 1 ? 'certificado' : 'certificados'}`].filter(Boolean).join(' · ')}</small></div>
+      <div class="g-row-act"><button class="btn sec sm" type="button" data-gcert>Hacer certificado</button><button class="btn sec sm" type="button" data-gprint>${SVG(I.print)}Ver PDF</button>${moreMenu(['<button type="button" data-gedit>Editar</button>', '<button type="button" data-gdup>Duplicar para otro producto</button>', '<button type="button" data-gdel class="dan">Eliminar</button>'])}</div></article>`; };
+  const draw = () => {
+    const q = nz(box.querySelector('[data-gq]').value);
+    const rs = SHEETS.filter(s => !q || nz(`${s.code} ${s.product_name} ${s.data?.sci || ''}`).includes(q));
+    box.querySelector('[data-glist]').innerHTML = !SHEETS.length ? emptyHTML(SVG(ICONS.fic), 'Todavía no hay fichas técnicas', 'Crea la ficha de cada producto terminado una sola vez. La descargas en PDF cuando un cliente te la pida y con ella los certificados de calidad se llenan solos.', 'Nueva ficha técnica')
+      : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay fichas con esa búsqueda.</p>';
+    box.querySelector('[data-ghow]').innerHTML = SHEETS.length < 3 ? stepsHTML('Así funciona una ficha técnica', ['Toca <b>“Nueva ficha técnica”</b>: ya viene con tus textos de siempre, solo cambia lo del producto.', 'Toca <b>“Ver PDF”</b> para descargarla o imprimirla.', 'Toca <b>“Hacer certificado”</b> para sacar el certificado de calidad de un lote con los datos de la ficha.']) : '';
+  };
+  const load = async () => { try { await Promise.all([loadSheets(), loadCerts().catch(() => []), loadProds()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  const open = (s, copy) => {
+    const edit = s && !copy, last = SHEETS.find(x => x.data?.made_by);
+    const d = { ...SHEET_DEF, ...(last ? { made_by: last.data.made_by, approved_by: last.data.approved_by } : {}), ...(s?.data || {}) };
+    if (copy) Object.assign(d, { sci: '', description: '', composition: '' });
+    const code = edit ? s.code : (copy ? 'F-SGCIA-RS-' : (s?.code || 'F-SGCIA-RS-'));
+    drawer(edit ? `Editar ficha ${s.code}` : 'Nueva ficha técnica', `
+      <p class="hint">Viene llena con los textos de tu ficha de cúrcuma: cambia solo lo de este producto.</p>
+      <h3 class="sub">1. Producto</h3><div class="grid2">
+      ${qf('pname', 'Nombre del producto *', copy ? '' : s?.product_name, { ph: 'Ej.: Harina de cúrcuma' })}
+      <label class="af">Producto del inventario (opcional)<select class="a-in" name="pid">${prodOpts(copy ? '' : s?.product_id || '')}</select></label>
+      ${qf('code', 'Código de la ficha *', code, { max: 40, ph: 'Ej.: F-SGCIA-RS-121' })}
+      ${qf('apr', 'Fecha de aprobación', edit ? s.approved_on : '', { type: 'date' })}
+      ${qf('ver', 'Versión', s?.version || '01', { max: 10 })}${qf('rev', 'Revisión', s?.revision || '00', { max: 10 })}</div>
+      <h3 class="sub">2. Descripción y composición</h3><div class="grid2">
+      ${qf('desc', 'Descripción', d.description, { ta: true, rows: 3, ph: 'Ej.: La harina de cúrcuma (Curcuma longa) se obtiene mediante selección, lavado, secado y molido…' })}
+      ${qf('comp', 'Composición', d.composition, { span: true, ph: 'Ej.: Cúrcuma 100%' })}</div>
+      <h3 class="sub">3. Características sensoriales</h3>${qRows('sens', d.sensory, ['Característica', 'Valor'])}
+      <h3 class="sub">4. Características fisicoquímicas</h3>${qRows('fq', d.physchem, ['Característica', 'Valor'])}
+      <h3 class="sub">5. Conservación, envase y vida útil</h3><div class="grid2">
+      ${qf('cons', 'Método de conservación', d.conservation, { span: true })}
+      ${qf('stor', 'Condiciones de almacenamiento y distribución', d.storage, { ta: true })}
+      ${qf('pack1', 'Envase primario', d.pack1, { span: true, max: 300 })}${qf('pack2', 'Envase secundario', d.pack2, { span: true, max: 300 })}
+      ${qf('shelf', 'Vida útil del producto', d.shelf, { ta: true })}</div>
+      <h3 class="sub">6. Rotulado, distribución y uso</h3><div class="grid2">
+      ${qf('label', 'Etiquetado y rotulado', d.labeling, { ta: true, rows: 4, help: 'Un dato por línea.' })}
+      ${qf('dist', 'Sistema de distribución', d.distribution, { ta: true })}${qf('use', 'Forma de uso', d.usage, { ta: true })}
+      ${qf('cons2', 'Público consumidor', d.consumer, { span: true })}
+      ${qf('made', 'Elaborado por', d.made_by)}${qf('appr', 'Aprobado por', d.approved_by)}</div>
+      <h3 class="sub">7. Para el certificado de calidad</h3><p class="hint">No salen en la ficha: se usan para llenar solos los certificados de este producto.</p><div class="grid2">
+      ${qf('sci', 'Nombre científico', d.sci, { ph: 'Ej.: Curcuma longa' })}${qf('part', 'Parte utilizada', d.part, { ph: 'Ej.: Rizoma' })}
+      ${qf('origin', 'Origen', d.origin)}</div>`, async () => {
+      const name = fv('pname'), code = fv('code').toUpperCase();
+      if (!name) return bad('Escribe el nombre del producto.');
+      if (code.length < 3 || /-$/.test(code)) return bad('Completa el código de la ficha (ej.: F-SGCIA-RS-121).');
+      const data = { sci: fv('sci'), part: fv('part'), origin: fv('origin'), description: fv('desc'), composition: fv('comp'), sensory: readQ('sens'), physchem: readQ('fq'),
+        conservation: fv('cons'), storage: fv('stor'), pack1: fv('pack1'), pack2: fv('pack2'), shelf: fv('shelf'), labeling: fv('label'), distribution: fv('dist'),
+        usage: fv('use'), consumer: fv('cons2'), made_by: fv('made'), approved_by: fv('appr') };
+      const body = { code, product_name: name, product_id: fv('pid') || null, version: fv('ver') || '01', revision: fv('rev') || '00', approved_on: fv('apr') || null, data, updated_at: new Date().toISOString() };
+      let saved;
+      try { saved = edit ? (await UPD('tech_sheets', s.id, body))[0] : (await INS('tech_sheets', body))[0]; }
+      catch (err) { if (/tech_sheets_code_key|duplicate/i.test(String(err?.message || err))) return bad(`Ya hay una ficha con el código ${code}.`); throw err; }
+      aMsg(`Ficha ${saved?.code || code} guardada.`); await load(); if (saved) printSheet(saved); return true;
+    }, 'Guardar y ver PDF');
+    gForm.querySelector('[name="pid"]').addEventListener('change', e => { const p = PRODS.find(x => x.id === e.target.value), n = gForm.querySelector('[name="pname"]'); if (p && !n.value.trim()) n.value = dn(p); });
+  };
+  box.querySelector('[data-gq]').addEventListener('input', draw);
+  box.addEventListener('click', async e => {
+    if (e.target.closest('[data-gnew]')) return open(null);
+    const el = e.target.closest('[data-id]'); if (!el) return;
+    const s = SHEETS.find(x => String(x.id) === el.dataset.id); if (!s) return;
+    try {
+      if (e.target.closest('[data-gprint]')) printSheet(s);
+      if (e.target.closest('[data-gedit]')) open(s);
+      if (e.target.closest('[data-gdup]')) open(s, true);
+      if (e.target.closest('[data-gcert]')){ PENDING_CERT = s.id; aGo('coa'); }
+      if (e.target.closest('[data-gdel]') && confirm(`¿Eliminar la ficha ${s.code} (${s.product_name})? Los certificados que ya hiciste se mantienen.`)){ await DEL('tech_sheets', s.id); aMsg(`Ficha ${s.code} eliminada.`); await load(); }
+    } catch (err) { aMsg('No se pudo completar. ' + gErr(err), 'err'); }
+  });
+  await load();
+}
+
+async function renderCoa(){
+  const box = $('#gv_coa');
+  box.innerHTML = topBar('Buscar por número, producto o lote…', 'Nuevo certificado') + '<div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>';
+  const row = c => { const off = c.status === 'anulado', acts = off ? [] : ['<button type="button" data-gedit>Editar</button>'];
+    acts.push('<button type="button" data-gdup>Duplicar para otro lote</button>'); if (!off) acts.push('<button type="button" data-gvoid class="dan">Anular</button>');
+    return `<article class="g-row g-row-c${off ? ' off' : ''}" data-id="${c.id}">
+      <div class="g-row-id"><b>${esc(c.code)}</b><small>${fDate(c.date)}</small></div>
+      <div class="g-row-main"><b>${esc(c.product_name)}</b><small>${['Lote ' + esc(c.lot || '-'), c.data?.quantity && esc(c.data.quantity)].filter(Boolean).join(' · ')}${off ? ' <span class="pill grey">Anulado</span>' : ''}</small></div>
+      <div class="g-row-act"><button class="btn sec sm" type="button" data-gprint>${SVG(I.print)}Ver PDF</button>${moreMenu(acts)}</div></article>`; };
+  const draw = () => {
+    const q = nz(box.querySelector('[data-gq]').value);
+    const rs = CERTS.filter(c => !q || nz(`${c.code} ${c.product_name} ${c.lot || ''}`).includes(q));
+    box.querySelector('[data-glist]').innerHTML = !CERTS.length ? emptyHTML(SVG(ICONS.coa), 'Todavía no hay certificados de calidad', 'Haz el certificado de cada lote que vendes. Si el producto tiene ficha técnica, los datos y las características se llenan solos.', 'Nuevo certificado')
+      : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay certificados con esa búsqueda.</p>';
+    box.querySelector('[data-ghow]').innerHTML = CERTS.length < 3 ? stepsHTML('Así funciona un certificado', ['Toca <b>“Nuevo certificado”</b> y elige la ficha técnica del producto: se llena solo.', 'Escribe el <b>lote</b>, la fecha de producción y la cantidad, y revisa los resultados.', 'Toca <b>“Guardar y ver PDF”</b>. Para el siguiente lote usa <b>“Duplicar”</b>.']) : '';
+  };
+  const load = async () => { try { await Promise.all([loadCerts(), loadSheets().catch(() => [])]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  const open = (c, mode = 'new') => {
+    const edit = mode === 'edit', d = c?.data || {};
+    drawer(edit ? `Editar ${c.code}` : 'Nuevo certificado de calidad', `
+      <h3 class="sub">1. Producto y lote</h3><div class="grid2">
+      <label class="af span2">Ficha técnica del producto<select class="a-in" name="sheet"><option value="">— Sin ficha (lo escribo yo) —</option>${SHEETS.map(s => `<option value="${s.id}"${s.id === c?.sheet_id ? ' selected' : ''}>${esc(UP(s.product_name))} · ${esc(s.code)}</option>`).join('')}</select><small>Al elegirla se llenan solos los datos y las características (o los del último certificado de ese producto).</small></label>
+      ${qf('pname', 'Producto *', c?.product_name, { ph: 'Ej.: Harina de soya' })}
+      ${qf('code', 'N° de certificado *', c?.code || nextCertCode(), { max: 40, help: !edit && !CERTS.length ? 'Tu último certificado fue el COA-00491-2026. Si hiciste otros después, cambia el número.' : '' })}
+      ${qf('date', 'Fecha *', c?.date || today(), { type: 'date' })}
+      ${qf('lot', 'Número de lote *', c?.lot, { max: 60, ph: 'Ej.: HSNN211027' })}
+      ${qf('prod', 'F. producción', d.production, { ph: 'Ej.: Octubre 2026' })}
+      ${qf('qty', 'Cantidad', d.quantity, { ph: 'Ej.: 2 kg / 2 bolsas de 1 kg' })}</div>
+      <h3 class="sub">2. Datos del producto</h3><div class="grid2">
+      ${qf('sci', 'Nombre científico', d.sci, { ph: 'Ej.: Glycine max' })}${qf('part', 'Parte utilizada', d.part, { ph: 'Ej.: Semilla' })}
+      ${qf('origin', 'Origen', d.origin ?? 'Perú')}${qf('shelf', 'Vida útil', d.shelf, { ph: 'Ej.: 1 año' })}
+      ${qf('pack', 'Empaque', d.packaging, { span: true, max: 300, ph: 'Ej.: Bolsa de polietileno transparente 4µ (envase primario)' })}</div>
+      <h3 class="sub">3. Características organolépticas</h3>${qRows('org', d.org || [['Apariencia', '', 'Conforme'], ['Color', '', 'Conforme'], ['Olor', 'Característico', 'Conforme'], ['Sabor', 'Característico', 'Conforme']], ['Parámetro', 'Especificación', 'Resultado'])}
+      <h3 class="sub">4. Características fisicoquímicas</h3>${qRows('fq', d.fq || [['Humedad', '< 10%', 'Conforme'], ['Granulometría', '80 mesh', 'Conforme']], ['Prueba', 'Especificación', 'Resultado'])}
+      <h3 class="sub">5. Almacenamiento y firma</h3><div class="grid2">
+      ${qf('stor', 'Condiciones de almacenamiento', d.storage ?? 'Entre 18 y 20 °C. Mantener en lugar fresco y seco, evitar el contacto directo con la luz solar.', { ta: true })}
+      ${qf('signer', 'Responsable de calidad (opcional)', d.signer, { span: true, ph: 'Si lo escribes, sale con una línea de firma' })}</div>`, async () => {
+      const code = fv('code').toUpperCase(), name = fv('pname'), lot = fv('lot');
+      if (!name) return bad('Escribe el producto.');
+      if (code.length < 3) return bad('Escribe el número del certificado (ej.: COA-00492-2026).');
+      if (!fv('date')) return bad('Elige la fecha del certificado.');
+      if (!lot) return bad('Escribe el número de lote.');
+      const data = { sci: fv('sci'), part: fv('part'), origin: fv('origin'), production: fv('prod'), shelf: fv('shelf'), quantity: fv('qty'), packaging: fv('pack'),
+        org: readQ('org'), fq: readQ('fq'), storage: fv('stor'), signer: fv('signer') };
+      const body = { code, product_name: name, lot, date: fv('date'), sheet_id: Number(fv('sheet')) || null, data };
+      let saved;
+      try { saved = edit ? (await UPD('quality_certs', c.id, body))[0] : (await INS('quality_certs', body))[0]; }
+      catch (err) { if (/quality_certs_code_key|duplicate/i.test(String(err?.message || err))) return bad(`Ya existe el certificado ${code}. Cambia el número.`); throw err; }
+      aMsg(`Certificado ${saved?.code || code} guardado.`); await load(); if (saved) printCert(saved); return true;
+    }, 'Guardar y ver PDF');
+    gForm.querySelector('[name="sheet"]').addEventListener('change', e => {
+      const s = SHEETS.find(x => String(x.id) === e.target.value); if (!s) return;
+      const keep = { code: fv('code'), date: fv('date'), lot: fv('lot') }, pre = certFromSheet(s);
+      open({ ...(c || {}), ...pre, ...keep, sheet_id: s.id, data: { ...pre.data, production: fv('prod'), quantity: fv('qty') } }, mode);
+    });
+  };
+  box.querySelector('[data-gq]').addEventListener('input', draw);
+  box.addEventListener('click', async e => {
+    if (e.target.closest('[data-gnew]')) return open(null);
+    const el = e.target.closest('[data-id]'); if (!el) return;
+    const c = CERTS.find(x => String(x.id) === el.dataset.id); if (!c) return;
+    try {
+      if (e.target.closest('[data-gprint]')) printCert(c);
+      if (e.target.closest('[data-gedit]')) open(c, 'edit');
+      if (e.target.closest('[data-gdup]')){ const { production, quantity, ...keep } = c.data || {}; open({ product_name: c.product_name, sheet_id: c.sheet_id, data: keep }); }
+      if (e.target.closest('[data-gvoid]') && confirm(`¿Anular el certificado ${c.code}? Seguirá en la lista marcado como anulado.`)){ await UPD('quality_certs', c.id, { status: 'anulado' }); aMsg(`${c.code} anulado.`); await load(); }
+    } catch (err) { aMsg('No se pudo completar. ' + gErr(err), 'err'); }
+  });
+  await load();
+  // viene de "Hacer certificado" en una ficha técnica
+  if (PENDING_CERT){ const s = SHEETS.find(x => x.id === PENDING_CERT); PENDING_CERT = null; if (s){ const pre = certFromSheet(s); open({ ...pre, sheet_id: s.id }); } }
+}
+
 /* ---------- registro de secciones en el panel ---------- */
 const ICONS = {
   cli: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
@@ -1364,12 +1624,16 @@ const ICONS = {
   emp: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.3-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c2 .7 3.2 2.5 3.6 5.2"/>',
   suc: '<path d="M4 10h16v10H4z"/><path d="M3 10l2-6h14l2 6"/><path d="M10 20v-5h4v5"/>',
   rep: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  fic: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 11h1.5M9 15h1.5M13 11h3M13 15h3"/>',
+  coa: '<circle cx="12" cy="9" r="5.5"/><path d="M9.6 14L8 21l4-2.2 4 2.2-1.6-7"/><path d="M9.8 9.2l1.6 1.6 2.9-3"/>',
   gui: '<path d="M3 6h11v10H3z"/><path d="M14 9h4l3 3v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/><path d="M6 9h5M6 12h3"/>',
 };
 const MODS = [
   ['cli', SIMPLE.cli.title, SIMPLE.cli.help, () => renderSimple('cli')],
   ['inv', 'Inventario', 'Stock de cada producto. Las compras lo suben y las boletas emitidas lo bajan solas; también puedes registrar entradas, salidas y ajustes.', renderInv],
   ['quo', 'Cotizaciones', 'Presupuestos para tus clientes. Se imprimen o envían, y con un clic pasan a boleta o factura.', renderQuo],
+  ['fic', 'Fichas técnicas', 'La ficha técnica de cada producto terminado, en PDF con tu diseño.', renderFic],
+  ['coa', 'Certificados de calidad', 'El certificado de calidad de cada lote, en PDF con tu diseño. Se llena solo con la ficha técnica.', renderCoa],
   ['oc', 'Órdenes de compra', 'Pedidos a tus proveedores en PDF. Cuando llega la mercadería, con un clic se registra la compra y sube el stock.', renderOc],
   ['com', 'Compras y gastos', 'Lo que entra (compras a proveedores) y lo que pagas (gastos), con el total de cada mes.', renderCom],
   ['prov', SIMPLE.prov.title, SIMPLE.prov.help, () => renderSimple('prov')],
@@ -1385,6 +1649,8 @@ const INTRO = {
   cli: 'Tu <b>agenda de clientes</b>: teléfonos, correos y direcciones para dar seguimiento. <b>No es obligatorio</b> registrarlos para cotizar o facturar; si ya están aquí, sus datos se llenan solos al escribir su nombre.',
   inv: 'Cuánto tienes de cada producto. <b>Sube solo</b> con cada compra y <b>baja solo</b> con cada boleta o factura emitida. Usa <b>Entrada</b> o <b>Salida</b> para mermas, muestras o mercadería que llegó sin compra, y <b>Ajustar</b> cuando cuentes el almacén.',
   quo: 'Presupuestos para tus clientes con tu logo y tus cuentas. Escribe los productos libres o elígelos del inventario, con su unidad (kg, saco, caja, tonelada). El IGV se puede quitar con una casilla. Cuando el cliente acepte, toca <b>Pasar a boleta / factura</b>. En <b>Datos del PDF</b> guardas tu correo, teléfono, vendedor y cuentas bancarias.',
+  fic: 'La <b>ficha técnica</b> de cada producto terminado, con tu código (F-SGCIA-RS-…), versión y revisión: descripción, composición, características, envase, vida útil y rotulado. Se descarga en PDF con tu diseño. Desde aquí también sacas el <b>certificado de calidad</b> de un lote.',
+  coa: 'El <b>certificado de calidad</b> de cada lote que vendes (COA-…-año): lote, fecha de producción, cantidad y los resultados organolépticos y fisicoquímicos. Si el producto tiene ficha técnica, <b>los datos se llenan solos</b>; si ya hiciste uno de ese producto, se copian del último y solo cambias el lote.',
   oc: 'El <b>pedido formal a tu proveedor</b>: qué productos, cuánto, a qué precio, cuándo y dónde entregar. Se manda en PDF con tu logo. Cuando llega la mercadería toca <b>Recibir mercadería</b>: se registra la compra en “Compras y gastos”, <b>sube el stock</b> y se guarda el costo.',
   com: 'Todo lo que sale de tu negocio. <b>Compras:</b> mercadería de tus proveedores, que sube el stock y guarda el costo. <b>Gastos:</b> delivery, bolsas, servicios, publicidad. Arriba ves el total de cada mes.',
   prov: 'Tu <b>agenda de proveedores</b>: a quién le compras, su RUC y cómo contactarlo. Los eliges al registrar una compra.',
