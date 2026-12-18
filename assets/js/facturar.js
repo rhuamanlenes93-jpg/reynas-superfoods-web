@@ -167,7 +167,7 @@ function s4(){
     ${F.pago === 'credito' ? `<div class="f-pdet"><b>Crédito · monto pendiente de pago ${m(pend)}</b>${F.cuotas.map((q, i) => `<span>Cuota ${i + 1}: ${m(n2(q.monto))} · vence ${fD(q.fecha)}</span>`).join('')}</div>` : ''}
     ${F.det.on ? `<div class="f-pdet"><b>Información de la detracción</b><span>Leyenda: Operación sujeta al Sistema de Pago de Obligaciones Tributarias con el Gobierno Central</span><span>Bien o servicio: ${F.det.cod} ${esc((DET_COD.find(x => x[0] === F.det.cod) || [, ''])[1])} · Medio de pago: ${F.det.medio} ${esc((MEDIOS.find(x => x[0] === F.det.medio) || [, ''])[1])}</span><span>Cta. Banco de la Nación: ${esc(F.det.cta)} · Porcentaje: ${n2(F.det.pct).toFixed(2)} % · Monto: S/ ${c.det.toFixed(2)}</span></div>` : ''}
     </div>
-    ${F.det.on || F.pago === 'credito' ? '<p class="f-warn">La detracción y el crédito quedan guardados con todos sus datos. Se enviarán a SUNAT en cuanto el facturador confirme el formato; mientras tanto el comprobante queda como <b>pendiente</b> en la lista.</p>' : ''}`;
+    ${F.det.on && F.currency === 'USD' ? '<p class="f-warn">Factura en <b>dólares con detracción</b>: Factus todavía no envió ese ejemplo. Quedará guardada como <b>pendiente</b>; por ahora hazla en Phuyusoft.</p>' : ''}`;
 }
 
 /* ---------- leer lo escrito en cada paso ---------- */
@@ -307,11 +307,7 @@ async function emit(){
     if (typeof aInvoices !== 'undefined') aInvoices.unshift(inv);
     window.rsfCustomer?.remember({ doc_type: F.cdt, doc_number: F.cdoc, name: F.cname, address: fac ? F.caddr : null });
     close(); err('');
-    if (F.det.on || F.pago === 'credito'){
-      aGo('bill'); if (typeof renderBilling === 'function') renderBilling();
-      aMsg('Quedó guardado como pendiente con todos sus datos. Se emitirá cuando el facturador confirme el formato de detracción y crédito.', 'warn');
-      return;
-    }
+    // detracción y crédito ya se emiten (formato confirmado por Factus el 17/12/2026)
     await sendInvoice(inv);
     if (view === 'bill' && typeof renderBilling === 'function') renderBilling();
   } catch (ex) { err('No se pudo guardar. ' + friendly(ex)); }

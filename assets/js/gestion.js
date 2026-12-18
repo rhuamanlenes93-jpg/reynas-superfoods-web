@@ -556,10 +556,25 @@ let QSET = null, LOGO = '/assets/img/logo-512.png';
 fetch(LOGO).then(r => r.ok ? r.blob() : null).then(b => { if (!b) return; const fr = new FileReader(); fr.onload = () => { LOGO = fr.result; }; fr.readAsDataURL(b); }).catch(() => {});
 async function loadQSet(){ if (QSET) return QSET; try { const r = await T('quote_settings', 'select=value&id=eq.1'); QSET = r[0]?.value || {}; } catch { QSET = {}; } return QSET; }
 const qDefaults = () => { const e = typeof empresa === 'object' && empresa ? empresa : {}; const q = QSET || {}; return { email: q.email || e.correo || '', phone: q.phone || '', seller: q.seller || '', seller_email: q.seller_email || '' }; };
-// una fila de cuenta bancaria en "Datos del PDF"
-const accRow = (a = {}) => `<div class="g-acc"><input class="a-in" data-a="bank" list="gBanks" maxlength="60" placeholder="Banco (ej.: BCP)" aria-label="Banco" value="${esc(a.bank || '')}"><input class="a-in" data-a="type" maxlength="60" placeholder="Tipo (ej.: Cta. Cte. Soles, CCI)" aria-label="Tipo de cuenta" value="${esc(a.type || '')}"><input class="a-in" data-a="number" maxlength="40" placeholder="Número de cuenta" aria-label="Número de cuenta" value="${esc(a.number || '')}"><input class="a-in" data-a="note" maxlength="80" placeholder="Nota (opcional)" aria-label="Nota" value="${esc(a.note || '')}"><button class="btn icon" type="button" data-adel aria-label="Quitar cuenta">${ico('x')}</button></div>`;
-const parseAccounts = t => String(t || '').split('\n').map(l => l.split('|').map(x => x.trim())).filter(x => x[0]).map(([bank, type, number, note]) => ({ bank, type: type || '', number: number || '', note: note || '' }));
-const accountsText = a => (a || []).map(x => [x.bank, x.type, x.number, x.note].filter((v, i) => v || i < 3).join(' | ')).join('\n');
+// una fila de cuenta bancaria en "Datos del PDF": banco, tipo y moneda se eligen de una lista
+const BANKS = ['BCP', 'Interbank', 'BBVA', 'Scotiabank', 'Banco de la Nación', 'BanBif', 'Banco Pichincha', 'Caja Arequipa', 'Caja Huancayo', 'Yape', 'Plin'];
+const ACC_TYPES = [['Cuenta corriente', 'Cuenta corriente'], ['Cuenta de ahorros', 'Cuenta de ahorros'], ['CCI', 'CCI (interbancaria)'], ['Cuenta de detracción', 'Cuenta de detracción'], ['Celular', 'Celular (Yape / Plin)']];
+// tipo escrito a mano en la versión anterior -> opción de la lista
+const accType = t => { const s = String(t || ''); return /cci|interban/i.test(s) ? 'CCI' : /detrac/i.test(s) ? 'Cuenta de detracción' : /ahorro/i.test(s) ? 'Cuenta de ahorros' : /corriente|cte/i.test(s) ? 'Cuenta corriente' : /yape|plin|celular/i.test(s) ? 'Celular' : s; };
+const accCur = a => a.currency || (/d[oó]lar|usd|us\$/i.test(a.type || '') ? 'USD' : 'PEN');
+const accLabel = a => [a.type, a.currency && a.type !== 'Celular' ? (a.currency === 'USD' ? 'Dólares' : 'Soles') : ''].filter(Boolean).join(' · ');
+const accOpt = (v, t, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(t)}</option>`;
+const accRow = (a = {}) => {
+  const bank = a.bank || '', known = !bank || BANKS.includes(bank), type = accType(a.type), cur = accCur(a);
+  const types = !type || ACC_TYPES.some(([v]) => v === type) ? ACC_TYPES : [...ACC_TYPES, [type, type]];
+  return `<div class="g-acc"><div class="g-bank"><select class="a-in" data-a="bank" aria-label="Banco"><option value="">Elige el banco</option>${BANKS.map(b => accOpt(b, b, bank)).join('')}<option value="otro"${known ? '' : ' selected'}>Otro banco…</option></select>`
+    + `<input class="a-in" data-a="bank_other" maxlength="60" placeholder="Nombre del banco" aria-label="Nombre del banco" value="${known ? '' : esc(bank)}"${known ? ' hidden' : ''}></div>`
+    + `<select class="a-in" data-a="type" aria-label="Tipo de cuenta"><option value="">Tipo de cuenta</option>${types.map(([v, t]) => accOpt(v, t, type)).join('')}</select>`
+    + `<select class="a-in" data-a="currency" aria-label="Moneda">${accOpt('PEN', 'Soles', cur)}${accOpt('USD', 'Dólares', cur)}</select>`
+    + `<input class="a-in" data-a="number" maxlength="40" placeholder="Número de cuenta" aria-label="Número de cuenta" value="${esc(a.number || '')}">`
+    + `<input class="a-in" data-a="note" maxlength="80" placeholder="Nota (opcional)" aria-label="Nota" value="${esc(a.note || '')}">`
+    + `<button class="btn icon" type="button" data-adel aria-label="Quitar cuenta">${ico('x')}</button></div>`;
+};
 // subtotal (sin IGV) − descuento = base; IGV 18 % opcional sobre la base
 const quoteTotals = (sub, disc, igvOn) => { const base = Math.max(0, Math.round((sub - disc) * 100) / 100); const igv = igvOn ? Math.round(base * 18) / 100 : 0; return { subtotal: Math.round(sub * 100) / 100, discount: disc, igv, total: Math.round((base + igv) * 100) / 100 }; };
 
@@ -603,7 +618,8 @@ function docHead(title, tipo, numero, over = {}){
 function printQuote(r){
   const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver la cotización.', 'err'); return; }
   const c = { ...qDefaults(), ...(r.contact || {}) }, sym = CUR[r.currency] || 'S/', m = v => `${sym} ${S2(Number(v) || 0)}`;
-  const accs = (QSET?.accounts || []);
+  // las cuentas en la moneda de la cotización van primero
+  const off = a => a.currency && a.currency !== (r.currency || 'PEN') ? 1 : 0, accs = [...(QSET?.accounts || [])].sort((a, b) => off(a) - off(b));
   const sub = r.subtotal ?? lineTotal(r.items), disc = Number(r.discount) || 0, igv = r.igv ?? 0;
   const H = docHead(`Cotización ${r.code}`, 'COTIZACIÓN', r.code, { email: c.email, phone: c.phone });
   const until = r.valid_until ? fDate(r.valid_until) : (r.valid_days != null ? fDate(new Date(new Date(r.created_at || Date.now()).getTime() + r.valid_days * 864e5)) : '-');
@@ -618,7 +634,7 @@ function printQuote(r){
     <div class="son"><b>SON:</b>${esc(letras(Number(r.total) || 0, r.currency))}</div>
     <div class="bt"><div class="obs"><b>Observaciones:</b>${r.notes ? `<p>${esc(r.notes)}</p>` : ''}<p>${r.with_igv !== false ? 'Precios unitarios sin IGV; el IGV se suma en el total.' : 'Precios con IGV incluido.'}</p><p class="web">${esc(location.host)}</p></div>
     <div class="tot"><span>Subtotal</span><b>${m(sub)}</b>${disc ? `<span>Descuento</span><b>− ${m(disc)}</b>` : ''}${r.with_igv !== false ? `<span>IGV (18 %)</span><b>${m(igv)}</b>` : ''}<span class="T">TOTAL</span><b class="TV">${m(r.total)}</b></div></div>
-    <div class="g2">${accs.length ? `<div class="cbox"><h4>Cuentas para el pago</h4><div><table>${accs.map(a => `<tr><td><b>${esc(a.bank)}</b></td><td>${esc(a.type)}</td><td>${esc(a.number)}${a.note ? ` <i>${esc(a.note)}</i>` : ''}</td></tr>`).join('')}</table></div></div>` : ''}
+    <div class="g2">${accs.length ? `<div class="cbox"><h4>Cuentas para el pago</h4><div><table>${accs.map(a => `<tr><td><b>${esc(a.bank)}</b></td><td>${esc(accLabel(a))}</td><td>${esc(a.number)}${a.note ? ` <i>${esc(a.note)}</i>` : ''}</td></tr>`).join('')}</table></div></div>` : ''}
     <div class="cbox"><h4>Condiciones</h4><div>Validez de la oferta: ${r.valid_days != null ? r.valid_days + ' días' : 'hasta ' + until}<br>Pago: ${r.payment_type === 'credito' ? 'al crédito' : 'al contado'}<br>${c.seller ? 'Atendido por: ' + esc(c.seller) + (c.seller_email ? ' · ' + esc(c.seller_email) : '') : 'Precios sujetos a stock'}</div></div></div>
     <div class="foot">Gracias por su preferencia<br>Cotización sin valor tributario</div></body></html>`);
   w.document.close(); wirePrint(w);
@@ -735,19 +751,24 @@ async function renderQuo(){
       <label class="af">Correo del vendedor<input class="a-in" name="seller_email" type="email" maxlength="120" value="${esc(d.seller_email)}"></label>
       </div>
       <h3 class="sub">Cuentas bancarias</h3><p class="hint">Salen en cada cotización para que tu cliente te pague. Agrega una fila por cuenta (también el CCI y la de detracción si quieres).</p>
-      <datalist id="gBanks">${['BCP','Interbank','BBVA','Scotiabank','Banco de la Nación','BanBif','Banco Pichincha','Caja Arequipa','Yape','Plin'].map(b => `<option value="${b}">`).join('')}</datalist>
       <div class="g-accs" data-accs>${((QSET.accounts || []).length ? QSET.accounts : [{}]).map(accRow).join('')}</div>
       <button class="btn ghost sm" type="button" data-aadd>${ico('plus')}Agregar cuenta</button>`, async () => {
-      const accounts = [...gForm.querySelectorAll('[data-accs] .g-acc')].map(r => Object.fromEntries(['bank', 'type', 'number', 'note'].map(k => [k, r.querySelector(`[data-a="${k}"]`).value.trim()])))
-        .filter(a => a.bank || a.type || a.number || a.note);
-      if (accounts.some(a => !a.bank)) return bad('Escribe el banco de cada cuenta (por ejemplo BCP).');
-      if (accounts.some(a => !a.number)) return bad('Escribe el número de cada cuenta.');
+      const rowsA = [...gForm.querySelectorAll('[data-accs] .g-acc')].map(r => { const g = k => r.querySelector(`[data-a="${k}"]`).value.trim(), b = g('bank');
+        return { bank: b === 'otro' ? g('bank_other') : b, other: b === 'otro', type: g('type'), currency: g('currency') || 'PEN', number: g('number'), note: g('note') }; })
+        .filter(a => a.bank || a.other || a.number || a.note);
+      if (rowsA.some(a => !a.bank)) return bad(rowsA.some(a => a.other && !a.bank) ? 'Escribe el nombre del banco.' : 'Elige el banco de cada cuenta.');
+      if (rowsA.some(a => !a.type)) return bad('Elige el tipo de cada cuenta (corriente, ahorros, CCI…).');
+      if (rowsA.some(a => !a.number)) return bad('Escribe el número de cada cuenta.');
+      const accounts = rowsA.map(({ other, ...a }) => a);
       const v = { email: gForm.email.value.trim(), phone: gForm.phone.value.trim(), seller: gForm.seller.value.trim(), seller_email: gForm.seller_email.value.trim(), accounts };
       await sb('/rest/v1/quote_settings?on_conflict=id', { method:'POST', auth:true, prefer:'resolution=merge-duplicates,return=minimal', body:{ id:1, value:v, updated_at:new Date().toISOString() } });
       QSET = v; aMsg(accounts.length ? `Listo: ${accounts.length === 1 ? 'la cuenta ya sale' : 'las ' + accounts.length + ' cuentas ya salen'} en tus cotizaciones.` : 'Listo: los datos del PDF quedaron guardados.'); draw(); return true;
     }, 'Guardar datos');
     const accBox = gForm.querySelector('[data-accs]');
-    gForm.querySelector('[data-aadd]').addEventListener('click', () => { accBox.insertAdjacentHTML('beforeend', accRow()); accBox.lastElementChild.querySelector('input').focus(); });
+    gForm.querySelector('[data-aadd]').addEventListener('click', () => { accBox.insertAdjacentHTML('beforeend', accRow()); accBox.lastElementChild.querySelector('select').focus(); });
+    // "Otro banco…" muestra el campo para escribirlo; Yape o Plin ponen el tipo "Celular"
+    accBox.addEventListener('change', e => { const s = e.target.closest('[data-a="bank"]'); if (!s) return; const row = s.closest('.g-acc'), o = row.querySelector('[data-a="bank_other"]'), t = row.querySelector('[data-a="type"]');
+      o.hidden = s.value !== 'otro'; if (!o.hidden) o.focus(); if (/^(Yape|Plin)$/.test(s.value) && !t.value) t.value = 'Celular'; });
     accBox.addEventListener('click', e => { const b = e.target.closest('[data-adel]'); if (!b) return; b.closest('.g-acc').remove(); if (!accBox.children.length) accBox.insertAdjacentHTML('beforeend', accRow()); });
   };
 

@@ -1,5 +1,6 @@
 // Reyna's Superfoods · Edge Function "emitir-comprobante"
-// Emite boletas, facturas y guías de remisión electrónicas con el agente Factus (PSE Complexless).
+// Emite boletas, facturas (también con detracción y al crédito), notas de crédito y guías de remisión
+// electrónicas con el agente Factus (PSE Complexless).
 //
 // El agente Factus corre en Docker (puerto 11770) y NO tiene autenticación propia,
 // así que debe publicarse detrás de un túnel/proxy que exija una clave.
@@ -90,30 +91,45 @@ async function handle(req: Request): Promise<Response> {
     return json({ ok: false, code: 'sin_api', message: 'La facturación se activará cuando el agente Factus esté conectado.' });
   }
 
-  // 2b) Detracción, crédito y nota de crédito: Factus confirmó que los acepta (15/12/2026). Se guardan completos
-  //     y se envían en cuanto lleguen sus ejemplos de formato (FORMATOS_LISTOS se activa al adaptarlos).
-  //     El descuento por ítem tampoco tiene formato confirmado (el ejemplo de Factus solo lo trae como dato impreso):
-  //     el panel lo resta del valor unitario; si llega uno separado, queda en espera en vez de emitirse mal.
-  const FORMATOS_LISTOS = { detraccion: false, credito: false, nota_credito: false, descuento: false };
+  // 2b) Formatos de Factus. Detracción, crédito con cuotas y nota de crédito: con los ejemplos oficiales que envió
+  //     Factus (Carlos, 17/12/2026: F001-972 con detracción y crédito, F001-24 nota de crédito, F001-539 en dólares).
+  //     El descuento por ítem no tiene formato confirmado: el panel lo resta del valor unitario; si llega uno separado,
+  //     queda en espera en vez de emitirse mal. Detracción en dólares: sin ejemplo todavía (monto en soles con tipo de cambio).
+  const FORMATOS_LISTOS = { detraccion: true, credito: true, nota_credito: true, descuento: false, detraccion_usd: false };
   // deno-lint-ignore no-explicit-any
   const conDescuento = (inv.items || []).some((it: any) => Number(it.disc) > 0);
+  const detUsd = !!inv.extra?.detraccion?.on && inv.currency === 'USD';
   const espera = (inv.extra?.detraccion?.on && !FORMATOS_LISTOS.detraccion) || (inv.extra?.pago?.tipo === 'credito' && !FORMATOS_LISTOS.credito)
-    || (inv.doc_type === 'nota_credito' && !FORMATOS_LISTOS.nota_credito) || (conDescuento && !FORMATOS_LISTOS.descuento);
+    || (inv.doc_type === 'nota_credito' && !FORMATOS_LISTOS.nota_credito) || (conDescuento && !FORMATOS_LISTOS.descuento) || (detUsd && !FORMATOS_LISTOS.detraccion_usd);
   if (espera) {
-    const msg = inv.doc_type === 'nota_credito'
-      ? 'Nota de crédito guardada con todos sus datos. Se emitirá en cuanto Factus envíe el ejemplo de su formato.'
-      : (inv.extra?.detraccion?.on || inv.extra?.pago?.tipo === 'credito')
-        ? 'Guardado con todos sus datos. La detracción y el crédito se emitirán en cuanto Factus envíe el ejemplo de su formato.'
-        : 'Tiene un descuento por ítem, que Factus aún no confirma cómo recibir. Bórralo y vuelve a hacerlo con el descuento restado del valor unitario.';
+    const msg = conDescuento
+      ? 'Tiene un descuento por ítem, que Factus aún no confirma cómo recibir. Bórralo y vuelve a hacerlo con el descuento restado del valor unitario.'
+      : detUsd
+        ? 'Factura en dólares con detracción: Factus aún no envió ese ejemplo. Guardada con todos sus datos; por ahora hazla en Phuyusoft.'
+        : 'Guardado con todos sus datos. Se emitirá en cuanto Factus confirme el formato.';
     await db.from('invoices').update({ message: msg }).eq('id', inv.id);
     return json({ ok: false, code: 'en_espera', message: msg });
   }
+  const malo = validarComprobante(inv);
+  if (malo) return json({ ok: false, code: 'datos', message: malo });
 
-  // 3) Serie y número: se asignan una sola vez (si se reintenta, se usa el mismo número)
-  const series = inv.series || (inv.doc_type === 'factura' ? billing.serie_factura || 'F002' : billing.serie_boleta || 'B002');
+  // 3) Serie y número: se asignan una sola vez (si se reintenta, se usa el mismo número).
+  //    La nota de crédito usa la serie que se configure en Datos de la empresa (F… si modifica una factura, B… si es una boleta)
+  //    y lleva su propio correlativo aunque la serie se llame igual que la de facturas (como en el ejemplo de Factus).
+  const nc = inv.doc_type === 'nota_credito';
+  const ncSerie = nc ? (inv.extra?.ref?.tipo === '01' ? billing.serie_nc_factura : billing.serie_nc_boleta) : null;
+  if (nc && !inv.series && !/^[BF][A-Z0-9]{3}$/.test(ncSerie || '')) {
+    const msg = 'Falta la serie de notas de crédito (Facturación → Datos de la empresa). Se pone cuando Factus la confirme.';
+    await db.from('invoices').update({ message: msg }).eq('id', inv.id);
+    return json({ ok: false, code: 'en_espera', message: msg });
+  }
+  if (nc && !inv.series && ncSerie[0] !== (inv.extra?.ref?.tipo === '01' ? 'F' : 'B')) {
+    return json({ ok: false, code: 'datos', message: 'La serie de la nota de crédito debe empezar con F si modifica una factura y con B si modifica una boleta.' });
+  }
+  const series = inv.series || (nc ? ncSerie : inv.doc_type === 'factura' ? billing.serie_factura || 'F002' : billing.serie_boleta || 'B002');
   let number = inv.number;
   if (!number) {
-    const { data: n, error } = await db.rpc('next_invoice_number', { p_series: series });
+    const { data: n, error } = await db.rpc(nc ? 'next_nc_number' : 'next_invoice_number', { p_series: series });
     if (error || !n) return json({ ok: false, code: 'error', message: 'No se pudo asignar el número del comprobante.' }, 500);
     number = String(n).padStart(8, '0');
     await db.from('invoices').update({ series, number }).eq('id', inv.id);
@@ -126,7 +142,7 @@ async function handle(req: Request): Promise<Response> {
       return json({ ok: false, code: 'enviado', message: `Ya se envió (${prev.s3_file}). Espera la confirmación de Factus antes de reintentar.` });
     }
     const attempt = prev.s3_file ? Number(prev.attempt || 1) + 1 : 1;
-    const tipo = inv.doc_type === 'factura' ? '01' : '03';
+    const tipo = TIPO_DOC[inv.doc_type] || '03';
     const file = `${billing.ruc}-${tipo}-${series}-${number}${attempt > 1 ? `-r${attempt}` : ''}.yaml`;
     if (!/^[A-Za-z0-9._-]{1,120}\.yaml$/.test(file)) return json({ ok: false, code: 'error', message: 'Nombre de archivo inválido.' }, 500);
     // Mismo comprobante que ya se probó con el agente, escrito en YAML como el manual de Factus (ISO-8859-1)
@@ -204,6 +220,38 @@ const AFE: Record<string, any> = {
   inafecto: { id: 'FRE', 'sunat-id': '9998', nombre: 'INA', porcentaje: 0.0, 'afectacion-igv': '30' },
 };
 const UNITS = new Set(['NIU', 'KGM', 'SA', 'BX', 'TNE', 'BG', 'PK', 'GRM', 'LTR', 'ZZ']);
+const TIPO_DOC: Record<string, string> = { factura: '01', boleta: '03', nota_credito: '07' };
+const limaDate = (d: string | Date) => new Date(new Date(d).getTime() - 5 * 3600 * 1000).toISOString().slice(0, 10);
+const upx = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim().toUpperCase();
+// monto de la detracción en la moneda del comprobante (para el monto pendiente del crédito)
+// deno-lint-ignore no-explicit-any
+const detEnMoneda = (inv: any) => { const d = inv.extra?.detraccion; if (!d?.on) return 0; return inv.currency === 'USD' ? r2(Number(d.monto) / (Number(d.tc) || 1)) : r2(Number(d.monto)); };
+
+// Revisa detracción, crédito y nota de crédito antes de gastar un número
+// deno-lint-ignore no-explicit-any
+export function validarComprobante(inv: any): string | null {
+  const ex = inv.extra || {}, d = ex.detraccion;
+  if (inv.doc_type === 'factura' && d?.on) {
+    if (!/^\d{3}$/.test(String(d.codigo || ''))) return 'Falta el código del bien o servicio sujeto a detracción.';
+    if (!/^\d{8,20}$/.test(String(d.cuenta || ''))) return 'Falta la cuenta del Banco de la Nación para la detracción.';
+    if (!(Number(d.porcentaje) > 0) || !(Number(d.monto) > 0)) return 'Revisa el porcentaje y el monto de la detracción.';
+  }
+  if (inv.doc_type === 'factura' && ex.pago?.tipo === 'credito') {
+    const cuotas = Array.isArray(ex.pago.cuotas) ? ex.pago.cuotas : [];
+    // deno-lint-ignore no-explicit-any
+    if (!cuotas.length || cuotas.some((c: any) => !(Number(c.monto) > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(String(c.fecha || '')))) return 'Al crédito: cada cuota necesita su monto y su fecha.';
+    // deno-lint-ignore no-explicit-any
+    const suma = r2(cuotas.reduce((t: number, c: any) => t + Number(c.monto), 0)), pend = r2(Number(inv.total) - detEnMoneda(inv));
+    if (Math.abs(suma - pend) > 0.01) return `La suma de las cuotas (${suma.toFixed(2)}) debe ser igual al monto pendiente (${pend.toFixed(2)}).`;
+  }
+  if (inv.doc_type === 'nota_credito') {
+    const ref = ex.ref || {};
+    if (!['01', '03'].includes(ref.tipo) || !ref.serie || !ref.numero) return 'Falta el comprobante que modifica la nota de crédito.';
+    if (!/^\d{2}$/.test(String(ex.motivo || ''))) return 'Falta el motivo de la nota de crédito.';
+    if (String(ex.sustento || '').trim().length < 5) return 'Falta el sustento de la nota de crédito.';
+  }
+  return null;
+}
 
 // deno-lint-ignore no-explicit-any
 export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
@@ -247,13 +295,21 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
     : { 'numero-documento': String(inv.customer_doc), 'tipo-documento': docCode, 'razon-social': String(inv.customer_name || 'CLIENTE').toUpperCase(), pais: 'PE' };
   if (inv.customer_address) cliente.direccion = String(inv.customer_address).toUpperCase();
 
-  return {
-    'tipo-comprobante': inv.doc_type === 'factura' ? '01' : '03',
+  // Detracción, crédito y nota de crédito: con los ejemplos oficiales de Factus (F001-972 y F001-24)
+  const ex = inv.extra || {}, nc = inv.doc_type === 'nota_credito', fac = inv.doc_type === 'factura';
+  const det = fac && ex.detraccion?.on ? ex.detraccion : null;
+  // deno-lint-ignore no-explicit-any
+  const doc: any = {
+    'tipo-comprobante': TIPO_DOC[inv.doc_type] || '03',
     'serie-correlativo': `${inv.series}-${inv.number}`,
     'fecha-emision': lima.slice(0, 10),
-    'hora-emision': lima.slice(11, 19),
-    'tipo-moneda': inv.currency === 'USD' ? 'USD' : 'PEN',
-    'tipo-operacion': '0101',
+  };
+  if (nc) doc['fecha-vencimiento'] = lima.slice(0, 10);
+  doc['hora-emision'] = lima.slice(11, 19);
+  doc['tipo-moneda'] = inv.currency === 'USD' ? 'USD' : 'PEN';
+  if (nc) { doc['motivo-nc-dc'] = String(ex.motivo || '01'); doc.sustento = upx(ex.sustento || ex.motivo_txt).slice(0, 250); }
+  else doc['tipo-operacion'] = det ? '1001' : '0101'; // 1001 = operación sujeta a detracción
+  Object.assign(doc, {
     emisor: {
       'numero-documento': billing.ruc,
       'tipo-documento': '6',
@@ -275,8 +331,31 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
       'total-impuestos': igv, 'total-descuentos': 0.0, 'total-cargos': 0.0,
       'importe-total': total, 'total-items': base, 'total-con-impuestos': total, 'total-anticipo': 0.0,
     },
-    'propiedades-adicionales': [{ id: '1000', valor: montoEnLetras(total, inv.currency), nombre: 'MONTO EN LETRAS' }],
-  };
+  });
+  // Forma de pago (facturas): contado, o crédito con monto pendiente (total menos detracción) y cuotas 001, 002…
+  if (fac) {
+    const cuotas = ex.pago?.tipo === 'credito' && Array.isArray(ex.pago.cuotas) ? ex.pago.cuotas : [];
+    doc['forma-pago'] = cuotas.length
+      ? { 'medio-pago': 'Credito', 'monto-pendiente': r2(total - detEnMoneda(inv)),
+          // deno-lint-ignore no-explicit-any
+          cuota: cuotas.map((c: any, i: number) => ({ id: String(i + 1).padStart(3, '0'), 'fecha-pago': String(c.fecha), 'monto-cuota': r2(Number(c.monto)) })) }
+      : { 'medio-pago': 'Contado' };
+  }
+  if (det) {
+    doc.detracciones = { id: String(det.codigo), porcentaje: r2(Number(det.porcentaje)), monto: r2(Number(det.monto)),
+      'numero-cuenta': String(det.cuenta), 'medio-pago': String(det.medio || '001') };
+  }
+  if (nc) {
+    // montos por tipo de operación (catálogo 14 de SUNAT: 1001 gravadas, 1002 inafectas, 1003 exoneradas)
+    const MA: Record<string, [string, string]> = { gravado: ['1001', 'Operacion Gravada'], inafecto: ['1002', 'Operacion Inafecta'], exonerado: ['1003', 'Operacion Exonerada'] };
+    doc['montos-adicionales'] = Object.entries(groups).filter(([k]) => MA[k]).map(([k, g]) => ({ id: MA[k][0], nombre: MA[k][1], 'importe-total': r2(g.base).toFixed(2) }));
+  }
+  doc['propiedades-adicionales'] = [{ id: '1000', valor: montoEnLetras(total, inv.currency), nombre: 'MONTO EN LETRAS' }];
+  if (det) doc['propiedades-adicionales'].push({ id: '2006', nombre: 'Leyenda "Operación sujeta a detracción"', valor: 'Operación sujeta a detracción' });
+  if (nc && ex.ref) {
+    doc['documentos-relacionados'] = [{ id: `${ex.ref.serie}-${ex.ref.numero}`, fecha: limaDate(ex.ref.fecha || now), 'tipo-documento': ex.ref.tipo, descripcion: upx(ex.motivo_txt || ex.sustento).slice(0, 250) }];
+  }
+  return doc;
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +439,7 @@ async function factusPortalPdf(inv: any, billing: any): Promise<{ ok: boolean; p
     if (!token || /\s/.test(token)) return { ok: false, code: 'error', message: 'El portal de Factus no devolvió un acceso válido.' };
     const auth = { Authorization: `Bearer ${token}` };
     // 2) uuid del comprobante (rucCliente = documento del cliente; si no hay o da 404, el RUC del emisor)
-    const tipo = inv.doc_type === 'factura' ? '01' : '03';
+    const tipo = TIPO_DOC[inv.doc_type] || '03';
     const serie = `${inv.series}-${Number(inv.number)}`;
     const d = new Date(new Date(inv.issued_at || inv.created_at).getTime() - 5 * 3600 * 1000).toISOString().slice(0, 10);
     const fecha = `${d.slice(8, 10)}-${d.slice(5, 7)}-${d.slice(0, 4)}`;

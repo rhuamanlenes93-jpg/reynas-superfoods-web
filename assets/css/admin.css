@@ -285,10 +285,12 @@ select.a-in{padding-right:34px}
 @media (prefers-reduced-motion:reduce){.panel-a,.scrim-a,.savebar{animation:none}.stat:hover{transform:none}.adm-sheet{transition:none}}
 /* cuentas bancarias de "Datos del PDF": una fila por cuenta */
 .g-accs{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
-.g-acc{display:grid;grid-template-columns:1fr 1.1fr 1.3fr 1fr 36px;gap:8px;align-items:center}
+.g-acc{display:grid;grid-template-columns:1.2fr 1.2fr 112px 36px;grid-template-areas:"bank type cur cur" "num note note del";gap:8px;align-items:start;padding:10px;border:1px solid var(--line);border-radius:12px}
+.g-bank{grid-area:bank;display:flex;flex-direction:column;gap:8px}.g-bank [hidden]{display:none}
+.g-acc [data-a=type]{grid-area:type}.g-acc [data-a=currency]{grid-area:cur}.g-acc [data-a=number]{grid-area:num}.g-acc [data-a=note]{grid-area:note}.g-acc [data-adel]{grid-area:del;align-self:center}
 .g-acc .a-in{height:40px;padding:0 10px;font-size:14px}
 .g-note.warn{background:#FFF6DB;border:1px solid #F0D98A;color:#5b4700}
-@media (max-width:860px){.g-acc{grid-template-columns:1fr 1fr;padding:10px;border:1px solid var(--line);border-radius:12px}.g-acc [data-adel]{grid-column:1 / -1;justify-self:end}}
+@media (max-width:860px){.g-acc{grid-template-columns:1fr 36px 96px;grid-template-areas:"bank bank bank" "type type cur" "num num num" "note note del"}.g-acc [data-adel]{justify-self:end}}
 
 /* contraseña con ojito */
 .pw{position:relative;margin:-8px 0 0}

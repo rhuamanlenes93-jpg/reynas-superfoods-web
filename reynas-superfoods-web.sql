@@ -936,3 +936,22 @@ alter table public.dispatch_guides
   add column if not exists origin_ruc text check (origin_ruc is null or origin_ruc ~ '^[0-9]{11}$');
 alter table public.customers
   add column if not exists ubigeo text check (ubigeo is null or ubigeo ~ '^[0-9]{6}$');
+
+-- 30. Contadores de guías y notas de crédito (aplicado 17/12/2026): la serie de guías (T…) no cabía en la tabla (solo aceptaba B/F)
+--     y la nota de crédito necesita su propio correlativo aunque use la misma serie que la factura o boleta
+--     (como en el ejemplo de Factus: NC F001-00000024). Se guarda con la clave '07-' || serie.
+alter table private.invoice_counters drop constraint if exists invoice_counters_series_check;
+alter table private.invoice_counters add constraint invoice_counters_series_check check (series ~ '^(07-)?[BFT][A-Z0-9]{3}$');
+
+create or replace function public.next_nc_number(p_series text) returns integer
+language plpgsql security definer set search_path = '' as $$
+declare n integer;
+begin
+  if p_series is null or p_series !~ '^[BF][A-Z0-9]{3}$' then raise exception 'serie_invalida'; end if;
+  insert into private.invoice_counters as c (series, last) values ('07-' || p_series, 1)
+  on conflict (series) do update set last = c.last + 1
+  returning last into n;
+  return n;
+end $$;
+revoke all on function public.next_nc_number(text) from public, anon, authenticated;
+grant execute on function public.next_nc_number(text) to service_role;
