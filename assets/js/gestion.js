@@ -842,12 +842,11 @@ async function renderQuo(){
       if (e.target.closest('[data-gdup]')) open(r, true);
       if (e.target.closest('[data-gprint]')) printQuote(r);
       if (e.target.closest('[data-gbill]')){
-        // en la cotización los precios van sin IGV aunque se haya quitado el IGV (así lo confirmó Reyna el 18/12):
-        // pasan como "valor unitario" (igual que SUNAT), con el descuento repartido
+        // en la cotización los precios van sin IGV: pasan como "valor unitario" (igual que SUNAT), con el descuento repartido
         const sub = r.subtotal ?? lineTotal(r.items), f = sub > 0 ? Math.max(0, 1 - (Number(r.discount) || 0) / sub) : 1;
         openBill({ code: r.code, customer_name: r.customer_name || '', cdt: r.customer_doc_type && r.customer_doc_type !== 'ninguno' ? r.customer_doc_type : (r.customer_doc_type || 'dni'), cdoc: r.customer_doc || '',
           doc: r.customer_doc_type === 'ruc' ? 'factura' : 'boleta', currency: r.currency || 'PEN', pago: r.payment_type,
-          items: r.items.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, pid: i.pid, value: Math.round(i.price * f * 1e6) / 1e6, igv: 'gravado' })) });
+          items: r.items.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, pid: i.pid, value: r.with_igv === false ? Math.round(i.price * f / 1.18 * 1e6) / 1e6 : Math.round(i.price * f * 1e6) / 1e6, igv: 'gravado' })) });
         if (r.status === 'pendiente'){ await UPD('quotes', r.id, { status:'aceptada' }); r.status = 'aceptada'; draw(); }
         aMsg(`La cotización ${r.code} se copió a la ${r.customer_doc_type === 'ruc' ? 'factura' : 'boleta'}. Revisa y toca “Emitir”.`);
       }
