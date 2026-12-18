@@ -653,3 +653,5 @@ select.a-in{padding-right:34px}
 .q-sigprev img{max-width:240px;max-height:84px}.q-sigprev span{color:var(--muted);font-size:13px}
 .g-row small .g-by{font-size:12px;color:var(--green);font-weight:600}
 .g-qtot .g-note{margin:8px 0 0;font-size:13px;line-height:1.45}
+/* parte utilizada "Otra…" y número automático del certificado */
+.q-other{margin-top:6px}.admin .a-in[readonly]{background:#F6F4EE;color:#3d3a31}

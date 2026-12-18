@@ -1476,8 +1476,65 @@ const certFromSheet = s => {
     org: (d.sensory || []).map(([k, v]) => [/^aspecto$/i.test(k) ? 'Apariencia' : k, v, 'Conforme']), fq: (d.physchem || []).map(([k, v]) => [k, v, 'Conforme']) } };
 };
 // siguiente número: continúa la numeración de Reyna (su último en Word: COA-00492-2026, Harina de berenjena)
-const nextCertCode = () => { const y = new Date(Date.now() - 5 * 3600e3).getUTCFullYear(), ns = CERTS.map(c => +(String(c.code).match(/^COA-(\d+)-\d{4}$/i) || [])[1]).filter(Boolean);
-  return `COA-${String(ns.length ? Math.max(...ns) + 1 : 493).padStart(5, '0')}-${y}`; };
+// cada año empieza en 1 (COA-00001-2027); en 2026 sigue al último en Word (COA-00492-2026)
+const yearNow = () => new Date(Date.now() - 5 * 3600e3).getUTCFullYear();
+const nextCertCode = (y = yearNow()) => { y = Number(y) || yearNow();
+  const ns = CERTS.map(c => String(c.code).match(/^COA-(\d+)-(\d{4})$/i)).filter(m => m && Number(m[2]) === y).map(m => Number(m[1]));
+  return `COA-${String(ns.length ? Math.max(...ns) + 1 : (y === 2026 ? 493 : 1)).padStart(5, '0')}-${y}`; };
+// nombre científico de la materia prima y parte utilizada, sugeridos por el nombre del producto (se pueden corregir)
+const SCI = [
+  ['achiote', 'Bixa orellana', 'Semilla'], ['ajo', 'Allium sativum', 'Bulbo'], ['canela', 'Cinnamomum verum', 'Corteza'], ['cebolla', 'Allium cepa', 'Bulbo'],
+  ['comino', 'Cuminum cyminum', 'Semilla'], ['aji amarillo', 'Capsicum baccatum', 'Fruto'], ['aji panca', 'Capsicum chinense', 'Fruto'], ['curcuma', 'Curcuma longa', 'Rizoma'],
+  ['jengibre', 'Zingiber officinale', 'Rizoma'], ['kion', 'Zingiber officinale', 'Rizoma'], ['paprika', 'Capsicum annuum', 'Fruto'], ['pimienta negra', 'Piper nigrum', 'Fruto'],
+  ['lucuma', 'Pouteria lucuma', 'Fruto'], ['acai', 'Euterpe oleracea', 'Fruto'], ['arandano azul', 'Vaccinium corymbosum', 'Fruto'], ['arandano rojo', 'Vaccinium macrocarpon', 'Fruto'],
+  ['beterraga', 'Beta vulgaris', 'Raíz'], ['camu camu', 'Myrciaria dubia', 'Fruto'], ['fresa', 'Fragaria × ananassa', 'Fruto'], ['granada', 'Punica granatum', 'Fruto'],
+  ['maracuya', 'Passiflora edulis', 'Fruto'], ['pitahaya', 'Hylocereus undatus', 'Fruto'], ['uva', 'Vitis vinifera', 'Fruto'], ['silimarina', 'Silybum marianum', 'Semilla'],
+  ['matcha', 'Camellia sinensis', 'Hojas'], ['te negro', 'Camellia sinensis', 'Hojas'], ['te verde', 'Camellia sinensis', 'Hojas'], ['te rojo', 'Camellia sinensis', 'Hojas'],
+  ['aguaymanto', 'Physalis peruviana', 'Fruto'], ['coco', 'Cocos nucifera', 'Fruto'], ['manzana', 'Malus domestica', 'Fruto'], ['naranja', 'Citrus sinensis', 'Fruto'],
+  ['pina', 'Ananas comosus', 'Fruto'], ['ajonjoli', 'Sesamum indicum', 'Semilla'], ['almendra', 'Prunus dulcis', 'Semilla'], ['castana', 'Bertholletia excelsa', 'Semilla'],
+  ['chia', 'Salvia hispanica', 'Semilla'], ['mani', 'Arachis hypogaea', 'Semilla'], ['cacao', 'Theobroma cacao', 'Semilla'], ['nuez', 'Juglans regia', 'Semilla'], ['nueces', 'Juglans regia', 'Semilla'],
+  ['pecana', 'Carya illinoinensis', 'Semilla'], ['pistacho', 'Pistacia vera', 'Semilla'], ['canihua', 'Chenopodium pallidicaule', 'Grano'], ['kiwicha', 'Amaranthus caudatus', 'Grano'],
+  ['maca', 'Lepidium meyenii', 'Raíz'], ['quinua', 'Chenopodium quinoa', 'Grano'], ['aguaje', 'Mauritia flexuosa', 'Fruto'], ['alcachofa', 'Cynara scolymus', 'Flor'],
+  ['algarrobo', 'Prosopis pallida', 'Fruto'], ['arroz', 'Oryza sativa', 'Grano'], ['arveja', 'Pisum sativum', 'Semilla'], ['alverja', 'Pisum sativum', 'Semilla'],
+  ['avena', 'Avena sativa', 'Grano'], ['camote', 'Ipomoea batatas', 'Raíz'], ['garbanzo', 'Cicer arietinum', 'Semilla'], ['huanarpo', 'Jatropha macrantha', ''],
+  ['linaza', 'Linum usitatissimum', 'Semilla'], ['maiz morado', 'Zea mays', 'Grano'], ['maiz', 'Zea mays', 'Grano'], ['platano', 'Musa paradisiaca', 'Fruto'],
+  ['soja', 'Glycine max', 'Semilla'], ['soya', 'Glycine max', 'Semilla'], ['zanahoria', 'Daucus carota', 'Raíz'], ['goma guar', 'Cyamopsis tetragonoloba', 'Semilla'],
+  ['berenjena', 'Solanum melongena', 'Fruto'], ['yuca', 'Manihot esculenta', 'Raíz'], ['sacha inchi', 'Plukenetia volubilis', 'Semilla'], ['trigo', 'Triticum aestivum', 'Grano'],
+  ['moringa', 'Moringa oleifera', 'Hojas'], ['muna', 'Minthostachys mollis', 'Hojas'], ['oregano', 'Origanum vulgare', 'Hojas'], ['apio', 'Apium graveolens', 'Tallo'],
+  ['stevia', 'Stevia rebaudiana', 'Hojas'], ['tarwi', 'Lupinus mutabilis', 'Semilla'], ['mashua', 'Tropaeolum tuberosum', 'Tubérculo'], ['yacon', 'Smallanthus sonchifolius', 'Raíz'],
+  ['sauco', 'Sambucus peruviana', 'Fruto'], ['noni', 'Morinda citrifolia', 'Fruto'], ['cebada', 'Hordeum vulgare', 'Grano'], ['fenogreco', 'Trigonella foenum-graecum', 'Semilla'],
+  ['haba', 'Vicia faba', 'Semilla'], ['garcinia', 'Garcinia gummi-gutta', 'Fruto'], ['mango', 'Mangifera indica', 'Fruto'], ['higo', 'Ficus carica', 'Fruto'],
+  ['nopal', 'Opuntia ficus-indica', 'Tallo'], ['arracacha', 'Arracacia xanthorrhiza', 'Raíz'], ['acelga', 'Beta vulgaris', 'Hojas'], ['alfalfa', 'Medicago sativa', 'Hojas'],
+  ['cedron', 'Aloysia citrodora', 'Hojas'], ['eucalipto', 'Eucalyptus globulus', 'Hojas'], ['romero', 'Salvia rosmarinus', 'Hojas'], ['tomillo', 'Thymus vulgaris', 'Hojas'],
+  ['toronjil', 'Melissa officinalis', 'Hojas'], ['clavo de olor', 'Syzygium aromaticum', 'Flor'], ['papa', 'Solanum tuberosum', 'Tubérculo'], ['papaya', 'Carica papaya', 'Fruto'],
+  ['oca', 'Oxalis tuberosa', 'Tubérculo'], ['espinaca', 'Spinacia oleracea', 'Hojas'], ['espirulina', 'Arthrospira platensis', ''],
+].map(([k, sci, part]) => ({ k, sci, part, re: new RegExp(`(^| )${k}(s|es)?( |$)`) }));
+const suggestSci = name => {
+  const n = nz(name); if (!n) return null;
+  // lo que Reyna ya escribió en una ficha o certificado de ese producto va primero
+  const own = SHEETS.find(x => nz(x.product_name) === n && x.data?.sci) || CERTS.find(x => nz(x.product_name) === n && x.data?.sci);
+  if (own) return { sci: own.data.sci, part: own.data.part || '' };
+  let best = null; for (const e of SCI) if (e.re.test(n) && (!best || e.k.length > best.k.length)) best = e;
+  return best ? { sci: best.sci, part: best.part } : null;
+};
+const PARTS = ['Fruto', 'Semilla', 'Grano', 'Hojas', 'Tallo', 'Raíz', 'Rizoma', 'Tubérculo', 'Bulbo', 'Flor', 'Corteza', 'Planta entera'];
+const partHTML = v => { v = v || ''; const known = !v || PARTS.includes(v);
+  return `<label class="af">Parte utilizada<select class="a-in" name="partsel"><option value="">Elige la parte</option>${PARTS.map(p => `<option${p === v ? ' selected' : ''}>${p}</option>`).join('')}<option value="otra"${known ? '' : ' selected'}>Otra…</option></select>`
+    + `<input class="a-in q-other" name="partother" maxlength="60" placeholder="Escribe la parte" aria-label="Otra parte" value="${known ? '' : esc(v)}"${known ? ' hidden' : ''}></label>`; };
+const partVal = () => fv('partsel') === 'otra' ? fv('partother') : fv('partsel');
+const setPart = v => { const sel = gForm.querySelector('[name="partsel"]'), o = gForm.querySelector('[name="partother"]'); if (!sel) return;
+  if (!v){ sel.value = ''; o.hidden = true; return; } if (PARTS.includes(v)){ sel.value = v; o.hidden = true; } else { sel.value = 'otra'; o.value = v; o.hidden = false; } };
+const wirePart = () => gForm.querySelector('[name="partsel"]')?.addEventListener('change', e => { const o = gForm.querySelector('[name="partother"]'); o.hidden = e.target.value !== 'otra'; if (!o.hidden) o.focus(); });
+// al escribir o elegir el producto, se llenan el nombre científico y la parte (solo si están vacíos o los puso el sistema)
+const autoSci = name => { const g = suggestSci(name); if (!g) return; const sci = gForm.querySelector('[name="sci"]');
+  if (sci && (!sci.value.trim() || sci.dataset.auto)){ sci.value = g.sci; sci.dataset.auto = '1'; }
+  if (g.part && (!partVal() || gForm.querySelector('[name="partsel"]')?.dataset.auto)){ setPart(g.part); const ps = gForm.querySelector('[name="partsel"]'); if (ps) ps.dataset.auto = '1'; } };
+const wireAutoSci = () => { gForm.querySelector('[name="sci"]')?.addEventListener('input', e => { delete e.target.dataset.auto; });
+  gForm.querySelector('[name="partsel"]')?.addEventListener('change', e => { delete e.target.dataset.auto; }); };
+// versión 01 a 05 y revisión 00 a 05 (como en sus fichas)
+const vrSel = (name, label, v, opts) => `<label class="af">${label}<select class="a-in" name="${name}">${[...new Set([...opts, v].filter(Boolean))].map(x => `<option${x === v ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`;
+// productos del catálogo activo (sin combos ni packs)
+const catProds = () => PRODS.filter(p => p.active && !/^(combo|pack)\b/i.test(dn(p)));
 
 const QC_CSS = `.wm{position:fixed;left:50%;top:56%;transform:translate(-50%,-50%) rotate(-55deg);font:700 56px/1 Arial,Helvetica,sans-serif;color:#7DB86B;opacity:.12;white-space:nowrap;pointer-events:none;z-index:0;letter-spacing:3px}
   .hd,.qt,table,.q-h,.cbox,.q-sig,.q-end{position:relative;z-index:1}
@@ -1510,7 +1567,7 @@ function printSheet(s){
   const H = docHead(`${s.code} ${UP(s.product_name)}`, 'FICHA TÉCNICA DE PRODUCTO TERMINADO', s.code, { numLabel: 'Código:', css: QC_CSS, bodyClass: 'qpage',
     boxExtra: `<div class="vx">Versión: ${esc(s.version)} · Revisión: ${esc(s.revision)}${s.approved_on ? `<br>Fecha de aprobación: ${dmyS(s.approved_on)}` : ''}</div>` });
   const rows = [
-    ['Nombre del producto', `<b>${esc(UP(s.product_name))}</b>`], ['Descripción', it(d.description)], ['Composición', nl(d.composition)],
+    ['Nombre del producto', `<b>${esc(UP(s.product_name))}</b>`], ['Nombre científico', sci ? `<i>${esc(sci)}</i>` : ''], ['Descripción', it(d.description)], ['Composición', nl(d.composition)],
     ['Características sensoriales y fisicoquímicas', (kv(d.sensory) ? `<div class="q-sub">Sensoriales</div>${kv(d.sensory)}` : '') + (kv(d.physchem) ? `<div class="q-sub">Características fisicoquímicas</div>${kv(d.physchem)}` : '')],
     ['Método de conservación', nl(d.conservation)], ['Condiciones de almacenamiento y distribución', nl(d.storage)],
     ['Presentación y características del envase y embalaje', [d.pack1 && `<p><u>Envase primario:</u> ${esc(d.pack1)}</p>`, d.pack2 && `<p><u>Envase secundario:</u> ${esc(d.pack2)}</p>`].filter(Boolean).join('')],
@@ -1567,13 +1624,14 @@ async function renderFic(){
       <p class="hint">Viene llena con los textos de tu ficha de cúrcuma: cambia solo lo de este producto.</p>
       <h3 class="sub">1. Producto</h3><div class="grid2">
       ${qf('pname', 'Nombre del producto *', copy ? '' : s?.product_name, { ph: 'Ej.: Harina de cúrcuma' })}
-      <label class="af">Producto del inventario (opcional)<select class="a-in" name="pid">${prodOpts(copy ? '' : s?.product_id || '')}</select></label>
+      <label class="af">Producto de tu catálogo<select class="a-in" name="pid"><option value="">— Elige el producto —</option>${catProds().map(p => `<option value="${p.id}"${p.id === (copy ? '' : s?.product_id) ? ' selected' : ''}>${esc(dn(p))}</option>`).join('')}</select><small>Al elegirlo se llenan solos el nombre, el nombre científico y la parte utilizada.</small></label>
       ${qf('code', 'Código de la ficha *', code, { max: 40, ph: 'Ej.: F-SGCIA-APP-121', help: 'Como en tus archivos: F-SGCIA-APP-… o F-SGCIA-RS-…' })}
       ${qf('apr', 'Fecha de aprobación', edit ? s.approved_on : '', { type: 'date' })}
-      ${qf('ver', 'Versión', s?.version || '01', { max: 10 })}${qf('rev', 'Revisión', s?.revision || '00', { max: 10 })}</div>
+      ${vrSel('ver', 'Versión', s?.version || '01', ['01', '02', '03', '04', '05'])}${vrSel('rev', 'Revisión', s?.revision || '00', ['00', '01', '02', '03', '04', '05'])}</div>
       <h3 class="sub">2. Descripción y composición</h3><div class="grid2">
       ${qf('desc', 'Descripción', d.description, { ta: true, rows: 3, ph: 'Ej.: La harina de cúrcuma (Curcuma longa) se obtiene mediante selección, lavado, secado y molido…' })}
-      ${qf('comp', 'Composición', d.composition, { span: true, ph: 'Ej.: Cúrcuma 100%' })}</div>
+      ${qf('comp', 'Composición', d.composition, { ph: 'Ej.: Cúrcuma 100%' })}
+      ${qf('sci', 'Nombre científico', d.sci, { ph: 'Ej.: Curcuma longa', help: 'Sale en cursiva en el PDF. Se llena solo al elegir el producto; puedes corregirlo.' })}</div>
       <h3 class="sub">3. Características sensoriales</h3>${qRows('sens', d.sensory, ['Característica', 'Valor'])}
       <h3 class="sub">4. Características fisicoquímicas</h3>${qRows('fq', d.physchem, ['Característica', 'Valor'])}
       <h3 class="sub">5. Conservación, envase y vida útil</h3><div class="grid2">
@@ -1587,12 +1645,11 @@ async function renderFic(){
       ${qf('cons2', 'Público consumidor', d.consumer, { span: true })}
       ${qf('made', 'Elaborado por', d.made_by)}${qf('appr', 'Aprobado por', d.approved_by)}</div>
       <h3 class="sub">7. Para el certificado de calidad</h3><p class="hint">No salen en la ficha: se usan para llenar solos los certificados de este producto.</p><div class="grid2">
-      ${qf('sci', 'Nombre científico', d.sci, { ph: 'Ej.: Curcuma longa' })}${qf('part', 'Parte utilizada', d.part, { ph: 'Ej.: Rizoma' })}
-      ${qf('origin', 'Origen', d.origin)}</div>`, async () => {
+      ${partHTML(d.part)}${qf('origin', 'Origen', d.origin)}</div>`, async () => {
       const name = fv('pname'), code = fv('code').toUpperCase();
       if (!name) return bad('Escribe el nombre del producto.');
       if (code.length < 3 || /-$/.test(code)) return bad('Completa el código de la ficha (ej.: F-SGCIA-RS-121).');
-      const data = { sci: fv('sci'), part: fv('part'), origin: fv('origin'), description: fv('desc'), composition: fv('comp'), sensory: readQ('sens'), physchem: readQ('fq'),
+      const data = { sci: fv('sci'), part: partVal(), origin: fv('origin'), description: fv('desc'), composition: fv('comp'), sensory: readQ('sens'), physchem: readQ('fq'),
         conservation: fv('cons'), storage: fv('stor'), pack1: fv('pack1'), pack2: fv('pack2'), shelf: fv('shelf'), labeling: fv('label'), distribution: fv('dist'),
         usage: fv('use'), consumer: fv('cons2'), made_by: fv('made'), approved_by: fv('appr') };
       const body = { code, product_name: name, product_id: fv('pid') || null, version: fv('ver') || '01', revision: fv('rev') || '00', approved_on: fv('apr') || null, data, updated_at: new Date().toISOString() };
@@ -1601,7 +1658,12 @@ async function renderFic(){
       catch (err) { if (/tech_sheets_code_key|duplicate/i.test(String(err?.message || err))) return bad(`Ya hay una ficha con el código ${code}.`); throw err; }
       aMsg(`Ficha ${saved?.code || code} guardada.`); await load(); if (saved) printSheet(saved); return true;
     }, 'Guardar y ver PDF');
-    gForm.querySelector('[name="pid"]').addEventListener('change', e => { const p = PRODS.find(x => x.id === e.target.value), n = gForm.querySelector('[name="pname"]'); if (p && !n.value.trim()) n.value = dn(p); });
+    wirePart(); wireAutoSci();
+    const pn = gForm.querySelector('[name="pname"]');
+    gForm.querySelector('[name="pid"]').addEventListener('change', e => { const p = PRODS.find(x => x.id === e.target.value); if (!p) return;
+      if (!pn.value.trim() || pn.dataset.auto){ pn.value = dn(p); pn.dataset.auto = '1'; } autoSci(dn(p)); });
+    pn.addEventListener('input', () => { delete pn.dataset.auto; });
+    pn.addEventListener('change', () => autoSci(pn.value));
   };
   box.querySelector('[data-gq]').addEventListener('input', draw);
   box.addEventListener('click', async e => {
@@ -1664,14 +1726,14 @@ async function renderCoa(){
     drawer(edit ? `Editar ${c.code}` : 'Nuevo certificado de calidad', `
       <h3 class="sub">1. Producto y lote</h3><div class="grid2">
       <label class="af span2">Ficha técnica del producto<select class="a-in" name="sheet"><option value="">— Sin ficha (lo escribo yo) —</option>${SHEETS.map(s => `<option value="${s.id}"${s.id === c?.sheet_id ? ' selected' : ''}>${esc(UP(s.product_name))} · ${esc(s.code)}</option>`).join('')}</select><small>Al elegirla se llenan solos los datos y las características (o los del último certificado de ese producto).</small></label>
-      ${qf('pname', 'Producto *', c?.product_name, { ph: 'Ej.: Harina de soya' })}
-      ${qf('code', 'N° de certificado *', c?.code || nextCertCode(), { max: 40, help: !edit && !CERTS.length ? 'Tu último certificado en Word fue el COA-00492-2026 (Harina de berenjena). Si hiciste otros después, cambia el número.' : '' })}
+      <label class="af">Producto *<input class="a-in" name="pname" list="gCatNames" maxlength="200" value="${esc(c?.product_name || '')}" placeholder="Ej.: Harina de soya"><datalist id="gCatNames">${catProds().map(p => `<option value="${esc(dn(p))}">`).join('')}</datalist></label>
+      <label class="af">N° de certificado<input class="a-in" name="code" maxlength="40" value="${esc(edit ? c.code : nextCertCode((c?.date || today()).slice(0, 4)))}" readonly${edit ? '' : ' data-auto="1"'}><small>${edit ? 'Número del certificado.' : 'Automático: es el que sigue (cada año empieza en 1).'}${(typeof aRole === 'undefined' || aRole !== 'staff') ? ' <button type="button" class="lnk" data-codeedit>Cambiar</button>' : ''}</small></label>
       ${qf('date', 'Fecha *', c?.date || today(), { type: 'date' })}
       ${qf('lot', 'Número de lote *', c?.lot, { max: 60, ph: 'Ej.: HSNN211027' })}
       ${qf('prod', 'F. producción', d.production, { ph: 'Ej.: Octubre 2026' })}
       ${qf('qty', 'Cantidad', d.quantity, { ph: 'Ej.: 2 kg / 2 bolsas de 1 kg' })}</div>
       <h3 class="sub">2. Datos del producto</h3><div class="grid2">
-      ${qf('sci', 'Nombre científico', d.sci, { ph: 'Ej.: Glycine max' })}${qf('part', 'Parte utilizada', d.part, { ph: 'Ej.: Semilla' })}
+      ${qf('sci', 'Nombre científico', d.sci, { ph: 'Ej.: Glycine max', help: 'Sale en cursiva. Se llena solo con el producto; puedes corregirlo.' })}${partHTML(d.part)}
       ${qf('origin', 'Origen', d.origin ?? 'Perú')}${qf('shelf', 'Vida útil', d.shelf, { ph: 'Ej.: 1 año' })}
       ${qf('pack', 'Empaque', d.packaging, { span: true, max: 300, ph: 'Ej.: Bolsa de polietileno transparente 4µ (envase primario)' })}</div>
       <h3 class="sub">3. Características organolépticas</h3>${qRows('org', d.org || [['Apariencia', '', 'Conforme'], ['Color', '', 'Conforme'], ['Olor', 'Característico', 'Conforme'], ['Sabor', 'Característico', 'Conforme']], ['Parámetro', 'Especificación', 'Resultado'])}
@@ -1679,19 +1741,29 @@ async function renderCoa(){
       <h3 class="sub">5. Almacenamiento y firma</h3><div class="grid2">
       ${qf('stor', 'Condiciones de almacenamiento', d.storage ?? 'Entre 18 y 20 °C. Mantener en lugar fresco y seco, evitar el contacto directo con la luz solar.', { ta: true })}
       ${qf('signer', 'Responsable de calidad (opcional)', d.signer ?? (QSIG?.signer || ''), { span: true, ph: 'Si lo escribes, sale con su firma al pie de la hoja', help: QSIG?.signature ? 'Con la firma virtual guardada en “Firma del certificado”.' : '' })}</div>`, async () => {
-      const code = fv('code').toUpperCase(), name = fv('pname'), lot = fv('lot');
+      const auto = !edit && !!gForm.querySelector('[name="code"]').dataset.auto, name = fv('pname'), lot = fv('lot');
+      let code = fv('code').toUpperCase();
       if (!name) return bad('Escribe el producto.');
       if (code.length < 3) return bad('Escribe el número del certificado (ej.: COA-00492-2026).');
       if (!fv('date')) return bad('Elige la fecha del certificado.');
       if (!lot) return bad('Escribe el número de lote.');
-      const data = { sci: fv('sci'), part: fv('part'), origin: fv('origin'), production: fv('prod'), shelf: fv('shelf'), quantity: fv('qty'), packaging: fv('pack'),
+      const data = { sci: fv('sci'), part: partVal(), origin: fv('origin'), production: fv('prod'), shelf: fv('shelf'), quantity: fv('qty'), packaging: fv('pack'),
         org: readQ('org'), fq: readQ('fq'), storage: fv('stor'), signer: fv('signer') };
       const body = { code, product_name: name, lot, date: fv('date'), sheet_id: Number(fv('sheet')) || null, data };
+      // número automático: se vuelve a calcular justo antes de guardar; si otra persona tomó el mismo, se usa el siguiente
       let saved;
-      try { saved = edit ? (await UPD('quality_certs', c.id, body))[0] : (await INS('quality_certs', body))[0]; }
-      catch (err) { if (/quality_certs_code_key|duplicate/i.test(String(err?.message || err))) return bad(`Ya existe el certificado ${code}. Cambia el número.`); throw err; }
+      for (let k = 0; ; k++){
+        if (auto){ try { await loadCerts(); } catch {} code = nextCertCode(body.date.slice(0, 4)); body.code = code; }
+        try { saved = edit ? (await UPD('quality_certs', c.id, body))[0] : (await INS('quality_certs', body))[0]; break; }
+        catch (err) { const dup = /quality_certs_code_key|duplicate/i.test(String(err?.message || err)); if (dup && auto && k < 3) continue; if (dup) return bad(`Ya existe el certificado ${code}. Usa el número que sigue.`); throw err; }
+      }
       aMsg(`Certificado ${saved?.code || code} guardado.`); await load(); if (saved) printCert(saved); return true;
     }, 'Guardar y ver PDF');
+    wirePart(); wireAutoSci();
+    const codeEl = gForm.querySelector('[name="code"]'), dateEl = gForm.querySelector('[name="date"]'), pn = gForm.querySelector('[name="pname"]');
+    dateEl.addEventListener('change', () => { if (codeEl.dataset.auto) codeEl.value = nextCertCode((dateEl.value || today()).slice(0, 4)); });
+    gForm.querySelector('[data-codeedit]')?.addEventListener('click', () => { codeEl.readOnly = false; delete codeEl.dataset.auto; codeEl.focus(); codeEl.select(); });
+    pn.addEventListener('change', () => autoSci(pn.value));
     gForm.querySelector('[name="sheet"]').addEventListener('change', e => {
       const s = SHEETS.find(x => String(x.id) === e.target.value); if (!s) return;
       const keep = { code: fv('code'), date: fv('date'), lot: fv('lot') }, pre = certFromSheet(s);
