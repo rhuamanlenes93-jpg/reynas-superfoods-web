@@ -996,3 +996,39 @@ create policy quality_certs_admin on public.quality_certs for all to authenticat
   using ((select private.is_admin())) with check ((select private.is_admin()));
 revoke all on public.tech_sheets, public.quality_certs from anon;
 grant select, insert, update, delete on public.tech_sheets, public.quality_certs to authenticated;
+
+-- 32. Estado en SUNAT de cada comprobante y guía (aplicado 18/12/2026), leído de las notificaciones del agente Factus
+--     (GET /notificaciones, documento de integración 3.1.2). Cada aviso se guarda antes de dar el acuse (DELETE).
+alter table public.invoices
+  add column sunat_status text check (sunat_status in ('en_factus', 'observado', 'aceptado', 'rechazado', 'anulado')),
+  add column sunat_message text check (length(sunat_message) <= 1000),
+  add column sunat_cdr text check (length(sunat_cdr) <= 100),
+  add column sunat_at timestamptz;
+alter table public.dispatch_guides
+  add column sunat_status text check (sunat_status in ('en_factus', 'observado', 'aceptado', 'rechazado', 'anulado')),
+  add column sunat_message text check (length(sunat_message) <= 1000),
+  add column sunat_cdr text check (length(sunat_cdr) <= 100),
+  add column sunat_at timestamptz;
+
+create table public.factus_notifications (
+  id bigint generated always as identity primary key,
+  received_at timestamptz not null default now(),
+  batch text not null default '',
+  nid text not null default '',
+  tipo text,
+  comprobante text,
+  status text,
+  codigo text,
+  descripcion text,
+  cdr text,
+  event_time text,
+  applied_to text,
+  raw jsonb
+);
+create unique index factus_notifications_batch_nid on public.factus_notifications (batch, nid);
+create index factus_notifications_comprobante on public.factus_notifications (comprobante);
+alter table public.factus_notifications enable row level security;
+create policy factus_notifications_admin_read on public.factus_notifications for select to authenticated using ((select private.is_admin()));
+revoke all on public.factus_notifications from anon;
+revoke insert, update, delete on public.factus_notifications from authenticated;
+grant select on public.factus_notifications to authenticated;

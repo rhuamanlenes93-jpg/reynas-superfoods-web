@@ -1046,7 +1046,7 @@ async function renderGui(){
       <div class="g-row-id"><b>${esc(r.number ? r.series + '-' + r.number : r.code)}</b><small>${fDate(r.date)}</small></div>
       <div class="g-row-main"><b>${esc(r.customer_name || 'Sin destinatario')}</b><small>${esc(r.destination || 'Sin punto de llegada')} · ${esc(r.reason || '')}${r.related_doc ? ' · ' + esc(r.related_doc) : ''} · ${r.transport_mode === 'publico' ? 'por agencia' : 'transporte privado'}</small></div>
       <div class="g-row-amt">${r.items.length} ${r.items.length === 1 ? 'ítem' : 'ítems'}</div>
-      <div><span class="pill ${GST[r.status][0]}" title="${esc(r.message || '')}">${GST[r.status][1]}</span>${r.message && r.status !== 'emitida' ? `<small class="g-gmsg">${esc(r.message)}</small>` : ''}</div>
+      <div><span class="pill ${GST[r.status][0]}" title="${esc(r.message || '')}">${GST[r.status][1]}</span>${r.status === 'emitida' && window.rsfSunat ? window.rsfSunat.tag(r) : ''}${r.message && r.status !== 'emitida' ? `<small class="g-gmsg">${esc(r.message)}</small>` : ''}</div>
       <div class="g-row-act">${['borrador', 'rechazada', 'pendiente'].includes(r.status) ? `<button class="btn pri sm" type="button" data-gsend>${r.status === 'borrador' ? 'Emitir en SUNAT' : 'Reintentar'}</button>` : '<button class="btn sec sm" type="button" data-gprint>' + SVG(I.print) + 'Imprimir</button>'}${moreMenu(acts)}</div></article>`;
   };
   const draw = () => {
@@ -1057,6 +1057,8 @@ async function renderGui(){
       : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay guías con ese filtro.</p>';
   };
   const load = async () => { try { [rows, clients] = await Promise.all([T('dispatch_guides', 'select=*&order=created_at.desc&limit=1000'), T('customers', 'select=id,name,doc_type,doc_number,address&order=name.asc'), loadProds(), loadBranches()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  // avisos de SUNAT del agente: si llegó alguno, se vuelve a cargar la lista
+  const sunat = () => window.rsfSunat?.check().then(n => { if (n) load(); });
   const MOTIVOS = ['Venta','Compra','Venta con entrega a terceros','Traslado entre establecimientos de la misma empresa','Consignación','Devolución','Venta sujeta a confirmación del comprador','Traslado de bienes para transformación','Recojo de bienes transformados','Exportación','Importación','Otros'];
   // Reglas de SUNAT (RS 123-2022, anexo 12): con motivo 02, 04 o 07 el destinatario es el mismo remitente,
   // y con 02 (Compra) o 07 (Recojo de bienes transformados) se informan los datos del proveedor.
@@ -1190,7 +1192,7 @@ async function renderGui(){
       if (e.target.closest('[data-gvoid]') && confirm(`¿Anular ${r.code}?`)){ await UPD('dispatch_guides', r.id, { status:'anulada' }); aMsg(`${r.code} anulada.`); await load(); }
     } catch (err) { aMsg('No se pudo completar. ' + gErr(err), 'err'); }
   });
-  await load();
+  await load(); sunat();
 }
 
 /* ---------- REPORTES (datos reales de la página) ---------- */

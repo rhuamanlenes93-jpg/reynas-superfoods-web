@@ -167,7 +167,7 @@ function s4(){
     ${F.pago === 'credito' ? `<div class="f-pdet"><b>Crédito · monto pendiente de pago ${m(pend)}</b>${F.cuotas.map((q, i) => `<span>Cuota ${i + 1}: ${m(n2(q.monto))} · vence ${fD(q.fecha)}</span>`).join('')}</div>` : ''}
     ${F.det.on ? `<div class="f-pdet"><b>Información de la detracción</b><span>Leyenda: Operación sujeta al Sistema de Pago de Obligaciones Tributarias con el Gobierno Central</span><span>Bien o servicio: ${F.det.cod} ${esc((DET_COD.find(x => x[0] === F.det.cod) || [, ''])[1])} · Medio de pago: ${F.det.medio} ${esc((MEDIOS.find(x => x[0] === F.det.medio) || [, ''])[1])}</span><span>Cta. Banco de la Nación: ${esc(F.det.cta)} · Porcentaje: ${n2(F.det.pct).toFixed(2)} % · Monto: S/ ${c.det.toFixed(2)}</span></div>` : ''}
     </div>
-    ${F.det.on && F.currency === 'USD' ? '<p class="f-warn">Factura en <b>dólares con detracción</b>: Factus todavía no envió ese ejemplo. Quedará guardada como <b>pendiente</b>; por ahora hazla en Phuyusoft.</p>' : ''}`;
+    `;
 }
 
 /* ---------- leer lo escrito en cada paso ---------- */

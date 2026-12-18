@@ -384,7 +384,7 @@ function aGo(v){
   $('#vTitle').textContent = VIEWS[v][0]; $('#vHelp').textContent = VIEWS[v][1];
   $('#aMenuTxt').textContent = VIEWS[v][0];
   if (v === 'txt') renderTexts();
-  if (v === 'bill') renderBilling();
+  if (v === 'bill'){ renderBilling(); checkSunat(); }
   admin.querySelector('.adm-main').scrollTop = 0;
 }
 admin.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => aGo(b.dataset.view)));
@@ -785,6 +785,31 @@ $('#oList').addEventListener('click', async e => {
 
 /* ---------- facturación ---------- */
 const INV_ST = { pendiente:['Pendiente','amber'], aceptado:['Emitido','green'], rechazado:['Rechazado','red'], anulado:['Anulado','grey'], error:['Error','red'] };
+// Estado en SUNAT (avisos del agente Factus). "Por confirmar" solo la primera semana, para no dejar avisos eternos en los antiguos.
+const SUN_ST = { en_factus:['SUNAT: en proceso','wait'], observado:['Factus avisó un problema','warn'], aceptado:['Aceptado por SUNAT','ok'], rechazado:['Rechazado por SUNAT','bad'], anulado:['Anulado en SUNAT','wait'] };
+function sunTag(r){
+  const s = SUN_ST[r.sunat_status], fresh = Date.now() - new Date(r.issued_at || r.created_at).getTime() < 7 * 864e5;
+  if (!s) return fresh ? '<small class="sun wait">SUNAT: por confirmar</small>' : '';
+  const msg = ['rechazado', 'observado'].includes(r.sunat_status) && r.sunat_message ? `: ${esc(r.sunat_message.slice(0, 140))}${r.sunat_status === 'rechazado' ? ' — hay que hacer uno nuevo' : ''}` : '';
+  return `<small class="sun ${s[1]}" title="${esc(r.sunat_message || '')}">${s[0]}${msg}</small>`;
+}
+// lee los avisos de SUNAT del agente (al abrir Facturación o Guías; como máximo cada 2 minutos)
+let sunatAt = 0;
+async function checkSunat(force){
+  if (aRole === 'staff' || (!force && Date.now() - sunatAt < 120000)) return 0;
+  if (apiReady === null) await checkApi();
+  if (!apiReady) return 0;
+  sunatAt = Date.now();
+  try {
+    const r = await sb('/functions/v1/emitir-comprobante', { method:'POST', auth:true, body:{ action:'sunat' } });
+    if (!r?.aplicadas) return 0;
+    const ups = await sb('/rest/v1/invoices?select=id,sunat_status,sunat_message,sunat_cdr,sunat_at&sunat_at=not.is.null&order=sunat_at.desc&limit=500', { auth:true });
+    for (const u of ups){ const i = aInvoices.find(x => x.id === u.id); if (i) Object.assign(i, u); }
+    if (view === 'bill') renderBilling();
+    return r.aplicadas;
+  } catch { return 0; }
+}
+window.rsfSunat = { check: checkSunat, tag: sunTag };
 async function checkApi(){
   if (apiReady !== null) return;
   try { apiReady = !!(await sb('/functions/v1/emitir-comprobante', { method:'POST', auth:true, body:{ action:'estado' } })).configurado; }
@@ -852,7 +877,7 @@ function renderBilling(){
     const isNc = i.doc_type === 'nota_credito', ref = i.extra?.ref;
     const num = i.number ? `${i.series}-${i.number}` : DOC_LAB[i.doc_type] + ' (sin número)';
     const hasNc = !isNc && aInvoices.some(x => x.doc_type === 'nota_credito' && x.extra?.ref?.id === i.id && x.status !== 'anulado');
-    return `<div class="tr${isNc ? ' is-nc' : ''}" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${DOC_LAB[i.doc_type]}${isNc && ref ? ' de ' + esc(ref.serie + '-' + ref.numero) : ''}${hasNc ? ' · con nota de crédito' : ''}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${isNc ? '− ' : ''}${i.currency === 'USD' ? 'US$ ' + Number(i.total).toFixed(2) : money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span></span><span class="aacts">${pdfBtn(i)}${!isNc && i.status === 'aceptado' && aRole !== 'staff' ? '<button class="btn ghost sm" type="button" data-iact="nc">Nota de crédito</button>' : ''}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button>${i.number ? '' : `<button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>`}` : ''}</span></div>`;
+    return `<div class="tr${isNc ? ' is-nc' : ''}" data-inv="${i.id}"><span>${fmtDate.format(new Date(i.created_at))}</span><span><b>${esc(num)}</b><small>${DOC_LAB[i.doc_type]}${isNc && ref ? ' de ' + esc(ref.serie + '-' + ref.numero) : ''}${hasNc ? ' · con nota de crédito' : ''}</small></span><span>${esc(i.customer_name || 'Clientes varios')}<small>${i.customer_doc ? esc(i.customer_doc_type.toUpperCase() + ' ' + i.customer_doc) : 'Sin documento'}</small></span><span>${isNc ? '− ' : ''}${i.currency === 'USD' ? 'US$ ' + Number(i.total).toFixed(2) : money(i.total)}</span><span><span class="pill ${col}" title="${esc(i.message || '')}">${lab}</span>${i.status === 'aceptado' ? sunTag(i) : ''}</span><span class="aacts">${pdfBtn(i)}${!isNc && i.status === 'aceptado' && aRole !== 'staff' ? '<button class="btn ghost sm" type="button" data-iact="nc">Nota de crédito</button>' : ''}${['pendiente','rechazado','error'].includes(i.status) ? `<button class="btn pri sm" type="button" data-iact="send">Emitir ahora</button>${i.number ? '' : `<button class="btn icon dan" type="button" data-iact="del" aria-label="Borrar borrador" title="Borrar borrador">${ico('trash')}</button>`}` : ''}</span></div>`;
   }).join('')}</div>`;
 }
 $('#bCfg').addEventListener('submit', async e => {

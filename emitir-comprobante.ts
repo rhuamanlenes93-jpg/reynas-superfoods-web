@@ -1,6 +1,6 @@
 // Reyna's Superfoods · Edge Function "emitir-comprobante"
-// Emite boletas, facturas (también con detracción y al crédito), notas de crédito y guías de remisión
-// electrónicas con el agente Factus (PSE Complexless).
+// Emite boletas, facturas (también con detracción y al crédito, en soles o dólares), notas de crédito y guías de remisión
+// electrónicas con el agente Factus (PSE Complexless), y lee del agente si SUNAT los aceptó (action 'sunat').
 //
 // El agente Factus corre en Docker (puerto 11770) y NO tiene autenticación propia,
 // así que debe publicarse detrás de un túnel/proxy que exija una clave.
@@ -65,6 +65,8 @@ async function handle(req: Request): Promise<Response> {
   const base = (Deno.env.get('FACTUS_URL') || '').replace(/\/?$/, '/');
   const s3 = (Deno.env.get('FACTUS_MODE') || '').toLowerCase() === 's3';
   if (body.action === 'estado') return json({ ok: true, configurado: base !== '/' || s3, modo: s3 ? 's3' : 'api' });
+  // Estado en SUNAT: lee los avisos del agente (aceptado, rechazado, anulado) y los marca en cada comprobante y guía
+  if (body.action === 'sunat') return await leerNotificaciones(db, base, s3);
 
   // Guía de remisión electrónica (remitente, tipo 09)
   if (body.action === 'guia') return await emitirGuia(db, Number(body.guide_id), !!body.reintentar, base, s3);
@@ -94,8 +96,9 @@ async function handle(req: Request): Promise<Response> {
   // 2b) Formatos de Factus. Detracción, crédito con cuotas y nota de crédito: con los ejemplos oficiales que envió
   //     Factus (Carlos, 17/12/2026: F001-972 con detracción y crédito, F001-24 nota de crédito, F001-539 en dólares).
   //     El descuento por ítem no tiene formato confirmado: el panel lo resta del valor unitario; si llega uno separado,
-  //     queda en espera en vez de emitirse mal. Detracción en dólares: sin ejemplo todavía (monto en soles con tipo de cambio).
-  const FORMATOS_LISTOS = { detraccion: true, credito: true, nota_credito: true, descuento: false, detraccion_usd: false };
+  //     queda en espera en vez de emitirse mal. Detracción en dólares: confirmado por Carlos (18/12/2026) que es el mismo formato
+  //     y solo cambia la moneda; el monto de la detracción va en soles (con el tipo de cambio del día).
+  const FORMATOS_LISTOS = { detraccion: true, credito: true, nota_credito: true, descuento: false, detraccion_usd: true };
   // deno-lint-ignore no-explicit-any
   const conDescuento = (inv.items || []).some((it: any) => Number(it.disc) > 0);
   const detUsd = !!inv.extra?.detraccion?.on && inv.currency === 'USD';
@@ -235,6 +238,7 @@ export function validarComprobante(inv: any): string | null {
     if (!/^\d{3}$/.test(String(d.codigo || ''))) return 'Falta el código del bien o servicio sujeto a detracción.';
     if (!/^\d{8,20}$/.test(String(d.cuenta || ''))) return 'Falta la cuenta del Banco de la Nación para la detracción.';
     if (!(Number(d.porcentaje) > 0) || !(Number(d.monto) > 0)) return 'Revisa el porcentaje y el monto de la detracción.';
+    if (inv.currency === 'USD' && !(Number(d.tc) > 0)) return 'Falta el tipo de cambio del día para la detracción en dólares.';
   }
   if (inv.doc_type === 'factura' && ex.pago?.tipo === 'credito') {
     const cuotas = Array.isArray(ex.pago.cuotas) ? ex.pago.cuotas : [];
@@ -654,6 +658,90 @@ async function emitirGuia(db: any, id: number, reintentar: boolean, base: string
     await db.from('dispatch_guides').update({ status: 'rechazada', message: String(e).slice(0, 300) }).eq('id', g.id);
     return json({ ok: false, code: 'error', message: 'No se pudo conectar con el agente de facturación.' }, 502);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Estado en SUNAT (documento de integración Factus, 3.1.2 y 3.1.3): el agente guarda avisos
+//   GET  {FACTUS_URL}notificaciones          -> { notificaciones: [{ nid, tipo, comprobante, status, codigo, descripcion, cdr }], uuid }
+//   DELETE {FACTUS_URL}notificaciones/{uuid} -> acuse de recibo (si no se da, devuelve siempre el mismo lote)
+//   tipo: 0 = Factus Portal, 1 = SUNAT, 2 = SUNAT anulación · status 06 = aceptado en SUNAT · codigo 0 = OK
+// Cada aviso se guarda en factus_notifications ANTES del acuse, para no perder ninguno.
+// ---------------------------------------------------------------------------
+const TIPO_DE: Record<string, string> = { '01': 'factura', '03': 'boleta', '07': 'nota_credito' };
+const RANGO: Record<string, number> = { en_factus: 1, observado: 2, rechazado: 3, aceptado: 4, anulado: 5 };
+const agentHeaders = (): Record<string, string> => {
+  const h: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8' };
+  const token = Deno.env.get('FACTUS_TOKEN'); if (token) h.Authorization = `Bearer ${token}`;
+  const cfId = Deno.env.get('CF_ACCESS_CLIENT_ID'), cfSecret = Deno.env.get('CF_ACCESS_CLIENT_SECRET');
+  if (cfId && cfSecret) { h['CF-Access-Client-Id'] = cfId; h['CF-Access-Client-Secret'] = cfSecret; }
+  return h;
+};
+// SUNAT: código 0 = aceptado; 4000 o más = aceptado con observaciones; 2000 a 3999 = rechazado; otro = no llegó (se puede reenviar)
+// deno-lint-ignore no-explicit-any
+export function estadoNotificacion(n: any): { estado: string; mensaje: string; cdr: string | null } | null {
+  const tipo = String(n?.tipo ?? '').trim(), cod = String(n?.codigo ?? '').trim(), num = Number(cod), ok = cod === '0' || cod === '';
+  const mensaje = String(n?.descripcion ?? '').replace(/\s+/g, ' ').trim().slice(0, 1000), cdr = n?.cdr ? String(n.cdr).slice(0, 100) : null;
+  if (tipo === '1') {
+    if (ok) return { estado: String(n?.status) === '06' || cdr ? 'aceptado' : 'en_factus', mensaje, cdr };
+    if (num >= 4000) return { estado: 'aceptado', mensaje, cdr };
+    if (num >= 2000) return { estado: 'rechazado', mensaje, cdr };
+    return { estado: 'observado', mensaje, cdr };
+  }
+  if (tipo === '2') return { estado: ok ? 'anulado' : 'observado', mensaje, cdr };
+  if (tipo === '0') return { estado: ok ? 'en_factus' : 'observado', mensaje, cdr: null };
+  return null;
+}
+// deno-lint-ignore no-explicit-any
+async function aplicarNotificacion(db: any, n: any): Promise<string | null> {
+  const m = String(n.comprobante || '').trim().match(/^(\d{11})-(\d{2})-([A-Z0-9]{4})-(\d{1,8})$/i), e = estadoNotificacion(n);
+  if (!m || !e) return null;
+  const tipo = m[2], series = m[3].toUpperCase(), number = m[4].padStart(8, '0');
+  const tabla = tipo === '09' ? 'dispatch_guides' : TIPO_DE[tipo] ? 'invoices' : null;
+  if (!tabla) return null;
+  let q = db.from(tabla).select('id,sunat_status,sunat_cdr').eq('series', series).eq('number', number);
+  if (tabla === 'invoices') q = q.eq('doc_type', TIPO_DE[tipo]);
+  const { data: row } = await q.maybeSingle();
+  if (!row) return null;
+  // un aviso viejo o repetido no hace retroceder el estado (ej.: "ya tiene CDR" después de aceptado)
+  if (row.sunat_status && RANGO[e.estado] < RANGO[row.sunat_status]) return `${tabla}:${row.id}`;
+  await db.from(tabla).update({ sunat_status: e.estado, sunat_message: e.mensaje || null, sunat_cdr: e.cdr || row.sunat_cdr || null, sunat_at: new Date().toISOString() }).eq('id', row.id);
+  return `${tabla}:${row.id}`;
+}
+// deno-lint-ignore no-explicit-any
+async function leerNotificaciones(db: any, base: string, s3: boolean) {
+  if (base === '/' || s3) return json({ ok: false, code: 'sin_api', message: 'El estado en SUNAT se lee del agente Factus, que todavía no está conectado.' });
+  const headers = agentHeaders();
+  let recibidas = 0, aplicadas = 0;
+  try {
+    for (let vuelta = 0; vuelta < 5; vuelta++) {
+      const res = await fetch(base + 'notificaciones', { headers, signal: AbortSignal.timeout(20000) });
+      if (!res.ok) return json({ ok: false, code: 'error', message: `El agente no entregó los avisos de SUNAT (${res.status}).`, recibidas, aplicadas }, 502);
+      // deno-lint-ignore no-explicit-any
+      const b: any = await res.json().catch(() => null);
+      const lista = Array.isArray(b?.notificaciones) ? b.notificaciones : [], lote = String(b?.uuid || '');
+      if (!lista.length) break;
+      // deno-lint-ignore no-explicit-any
+      const filas = lista.slice(0, 500).map((n: any, i: number) => ({ batch: lote, nid: String(n?.nid ?? `i${i}`).slice(0, 60), tipo: String(n?.tipo ?? '').slice(0, 5),
+        comprobante: String(n?.comprobante ?? '').slice(0, 60), status: String(n?.status ?? '').slice(0, 5), codigo: String(n?.codigo ?? '').slice(0, 10),
+        descripcion: String(n?.descripcion ?? '').slice(0, 1000), cdr: n?.cdr ? String(n.cdr).slice(0, 100) : null, event_time: String(n?.createTime ?? '').slice(0, 40), raw: n }));
+      // 1) se guardan todos antes del acuse
+      const { error } = await db.from('factus_notifications').upsert(filas, { onConflict: 'batch,nid', ignoreDuplicates: true });
+      if (error) return json({ ok: false, code: 'error', message: 'No se pudieron guardar los avisos; no se confirmó la lectura al agente.', recibidas, aplicadas }, 500);
+      recibidas += filas.length;
+      // 2) se aplican a comprobantes y guías
+      for (const f of filas) {
+        const t = await aplicarNotificacion(db, f);
+        if (t) { aplicadas++; await db.from('factus_notifications').update({ applied_to: t }).eq('batch', f.batch).eq('nid', f.nid); }
+      }
+      // 3) acuse de recibo: el agente deja de devolver este lote (si hubo más de 500, se deja para la próxima)
+      if (lista.length > 500 || !/^[0-9a-f-]{36}$/i.test(lote)) break;
+      const d = await fetch(base + 'notificaciones/' + lote, { method: 'DELETE', headers, signal: AbortSignal.timeout(20000) });
+      if (!d.ok) break;
+    }
+  } catch (_e) {
+    return json({ ok: false, code: 'error', message: 'No se pudo conectar con el agente de facturación.', recibidas, aplicadas }, 502);
+  }
+  return json({ ok: true, recibidas, aplicadas });
 }
 
 // Respuesta del agente: { respuesta: { codigoError, mensajeError, hash, archivoXML, ... } }
