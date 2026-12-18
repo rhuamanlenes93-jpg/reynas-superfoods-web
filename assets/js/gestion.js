@@ -1533,6 +1533,11 @@ const wireAutoSci = () => { gForm.querySelector('[name="sci"]')?.addEventListene
   gForm.querySelector('[name="partsel"]')?.addEventListener('change', e => { delete e.target.dataset.auto; }); };
 // versión 01 a 05 y revisión 00 a 05 (como en sus fichas)
 const vrSel = (name, label, v, opts) => `<label class="af">${label}<select class="a-in" name="${name}">${[...new Set([...opts, v].filter(Boolean))].map(x => `<option${x === v ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`;
+// fichas: código correlativo F-SGCIA-RS-01, 02, 03… (Reyna empezó en el sistema con la 01)
+const SHEET_PFX = 'F-SGCIA-RS-';
+const nextSheetCode = () => { const ns = SHEETS.map(x => String(x.code).match(/^F-SGCIA-RS-(\d+)$/i)).filter(Boolean).map(m => Number(m[1]));
+  return SHEET_PFX + String(ns.length ? Math.max(...ns) + 1 : 1).padStart(2, '0'); };
+const canEditCode = () => typeof aRole === 'undefined' || aRole !== 'staff';
 // productos del catálogo activo (sin combos ni packs)
 const catProds = () => PRODS.filter(p => p.active && !/^(combo|pack)\b/i.test(dn(p)));
 
@@ -1619,13 +1624,13 @@ async function renderFic(){
     const edit = s && !copy, last = SHEETS.find(x => x.data?.made_by);
     const d = { ...SHEET_DEF, ...(last ? { made_by: last.data.made_by, approved_by: last.data.approved_by } : {}), ...(s?.data || {}) };
     if (copy) Object.assign(d, { sci: '', description: '', composition: '' });
-    const code = edit ? s.code : (copy ? 'F-SGCIA-' : (s?.code || 'F-SGCIA-'));
+    const code = edit ? s.code : nextSheetCode();
     drawer(edit ? `Editar ficha ${s.code}` : 'Nueva ficha técnica', `
       <p class="hint">Viene llena con los textos de tu ficha de cúrcuma: cambia solo lo de este producto.</p>
       <h3 class="sub">1. Producto</h3><div class="grid2">
       ${qf('pname', 'Nombre del producto *', copy ? '' : s?.product_name, { ph: 'Ej.: Harina de cúrcuma' })}
       <label class="af">Producto de tu catálogo<select class="a-in" name="pid"><option value="">— Elige el producto —</option>${catProds().map(p => `<option value="${p.id}"${p.id === (copy ? '' : s?.product_id) ? ' selected' : ''}>${esc(dn(p))}</option>`).join('')}</select><small>Al elegirlo se llenan solos el nombre, el nombre científico y la parte utilizada.</small></label>
-      ${qf('code', 'Código de la ficha *', code, { max: 40, ph: 'Ej.: F-SGCIA-APP-121', help: 'Como en tus archivos: F-SGCIA-APP-… o F-SGCIA-RS-…' })}
+      <label class="af">Código de la ficha<input class="a-in" name="code" maxlength="40" value="${esc(code)}" readonly${edit ? '' : ' data-auto="1"'}><small>${edit ? 'Código de la ficha.' : 'Automático: es el que sigue (correlativo).'}${canEditCode() ? ' <button type="button" class="lnk" data-codeedit>Cambiar</button>' : ''}</small></label>
       ${qf('apr', 'Fecha de aprobación', edit ? s.approved_on : '', { type: 'date' })}
       ${vrSel('ver', 'Versión', s?.version || '01', ['01', '02', '03', '04', '05'])}${vrSel('rev', 'Revisión', s?.revision || '00', ['00', '01', '02', '03', '04', '05'])}</div>
       <h3 class="sub">2. Descripción y composición</h3><div class="grid2">
@@ -1646,19 +1651,25 @@ async function renderFic(){
       ${qf('made', 'Elaborado por', d.made_by)}${qf('appr', 'Aprobado por', d.approved_by)}</div>
       <h3 class="sub">7. Para el certificado de calidad</h3><p class="hint">No salen en la ficha: se usan para llenar solos los certificados de este producto.</p><div class="grid2">
       ${partHTML(d.part)}${qf('origin', 'Origen', d.origin)}</div>`, async () => {
-      const name = fv('pname'), code = fv('code').toUpperCase();
+      const name = fv('pname'), auto = !edit && !!gForm.querySelector('[name="code"]').dataset.auto;
+      let code = fv('code').toUpperCase();
       if (!name) return bad('Escribe el nombre del producto.');
-      if (code.length < 3 || /-$/.test(code)) return bad('Completa el código de la ficha (ej.: F-SGCIA-RS-121).');
+      if (code.length < 3 || /-$/.test(code)) return bad('Completa el código de la ficha (ej.: F-SGCIA-RS-02).');
       const data = { sci: fv('sci'), part: partVal(), origin: fv('origin'), description: fv('desc'), composition: fv('comp'), sensory: readQ('sens'), physchem: readQ('fq'),
         conservation: fv('cons'), storage: fv('stor'), pack1: fv('pack1'), pack2: fv('pack2'), shelf: fv('shelf'), labeling: fv('label'), distribution: fv('dist'),
         usage: fv('use'), consumer: fv('cons2'), made_by: fv('made'), approved_by: fv('appr') };
       const body = { code, product_name: name, product_id: fv('pid') || null, version: fv('ver') || '01', revision: fv('rev') || '00', approved_on: fv('apr') || null, data, updated_at: new Date().toISOString() };
+      // código automático: se vuelve a calcular justo antes de guardar; si alguien tomó el mismo, se usa el siguiente
       let saved;
-      try { saved = edit ? (await UPD('tech_sheets', s.id, body))[0] : (await INS('tech_sheets', body))[0]; }
-      catch (err) { if (/tech_sheets_code_key|duplicate/i.test(String(err?.message || err))) return bad(`Ya hay una ficha con el código ${code}.`); throw err; }
+      for (let k = 0; ; k++){
+        if (auto){ try { await loadSheets(); } catch {} code = nextSheetCode(); body.code = code; }
+        try { saved = edit ? (await UPD('tech_sheets', s.id, body))[0] : (await INS('tech_sheets', body))[0]; break; }
+        catch (err) { const dup = /tech_sheets_code_key|duplicate/i.test(String(err?.message || err)); if (dup && auto && k < 3) continue; if (dup) return bad(`Ya hay una ficha con el código ${code}.`); throw err; }
+      }
       aMsg(`Ficha ${saved?.code || code} guardada.`); await load(); if (saved) printSheet(saved); return true;
     }, 'Guardar y ver PDF');
     wirePart(); wireAutoSci();
+    gForm.querySelector('[data-codeedit]')?.addEventListener('click', () => { const ce = gForm.querySelector('[name="code"]'); ce.readOnly = false; delete ce.dataset.auto; ce.focus(); ce.select(); });
     const pn = gForm.querySelector('[name="pname"]');
     gForm.querySelector('[name="pid"]').addEventListener('change', e => { const p = PRODS.find(x => x.id === e.target.value); if (!p) return;
       if (!pn.value.trim() || pn.dataset.auto){ pn.value = dn(p); pn.dataset.auto = '1'; } autoSci(dn(p)); });
@@ -1727,7 +1738,7 @@ async function renderCoa(){
       <h3 class="sub">1. Producto y lote</h3><div class="grid2">
       <label class="af span2">Ficha técnica del producto<select class="a-in" name="sheet"><option value="">— Sin ficha (lo escribo yo) —</option>${SHEETS.map(s => `<option value="${s.id}"${s.id === c?.sheet_id ? ' selected' : ''}>${esc(UP(s.product_name))} · ${esc(s.code)}</option>`).join('')}</select><small>Al elegirla se llenan solos los datos y las características (o los del último certificado de ese producto).</small></label>
       <label class="af">Producto *<input class="a-in" name="pname" list="gCatNames" maxlength="200" value="${esc(c?.product_name || '')}" placeholder="Ej.: Harina de soya"><datalist id="gCatNames">${catProds().map(p => `<option value="${esc(dn(p))}">`).join('')}</datalist></label>
-      <label class="af">N° de certificado<input class="a-in" name="code" maxlength="40" value="${esc(edit ? c.code : nextCertCode((c?.date || today()).slice(0, 4)))}" readonly${edit ? '' : ' data-auto="1"'}><small>${edit ? 'Número del certificado.' : 'Automático: es el que sigue (cada año empieza en 1).'}${(typeof aRole === 'undefined' || aRole !== 'staff') ? ' <button type="button" class="lnk" data-codeedit>Cambiar</button>' : ''}</small></label>
+      <label class="af">N° de certificado<input class="a-in" name="code" maxlength="40" value="${esc(edit ? c.code : nextCertCode((c?.date || today()).slice(0, 4)))}" readonly${edit ? '' : ' data-auto="1"'}><small>${edit ? 'Número del certificado.' : 'Automático: es el que sigue (cada año empieza en 1).'}${canEditCode() ? ' <button type="button" class="lnk" data-codeedit>Cambiar</button>' : ''}</small></label>
       ${qf('date', 'Fecha *', c?.date || today(), { type: 'date' })}
       ${qf('lot', 'Número de lote *', c?.lot, { max: 60, ph: 'Ej.: HSNN211027' })}
       ${qf('prod', 'F. producción', d.production, { ph: 'Ej.: Octubre 2026' })}
