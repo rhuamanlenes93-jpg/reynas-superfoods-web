@@ -17,7 +17,36 @@ const V4 = n => { const [a, b] = (Math.round((Number(n) || 0) * 1e4) / 1e4).toFi
 const DOCS = { dni:'DNI', ruc:'RUC', ce:'CE', ninguno:'Sin documento' };
 // Botón "Imprimir o guardar PDF" de los documentos (cotización, comprobante, guía, orden de compra):
 // la seguridad de la web (CSP) bloquea onclick="print()" escrito dentro de la ventana, así que se conecta desde aquí.
-const wirePrint = w => { try { w.document.querySelectorAll('[data-print]').forEach(b => b.addEventListener('click', () => { try { w.focus(); w.print(); } catch {} })); } catch {} };
+// "Descargar PDF" arma el archivo en el navegador (jsPDF + html2canvas, guardados en el sitio y cargados solo al tocarlo),
+// con el nombre del documento (ej.: "COA-00493-2026 HARINA DE SOYA.pdf"). "Imprimir" abre la impresora como siempre.
+const VEND = { html2canvas: 'html2canvas.min.js', jspdf: 'jspdf.umd.min.js' };
+const vendorIn = (w, k) => new Promise((ok, fail) => { if (w[k]) return ok(); const s = w.document.createElement('script');
+  s.src = `${location.origin}/assets/js/vendor/${VEND[k]}?v=${window.REYNAS?.version || ''}`; s.onload = () => ok(); s.onerror = () => fail(new Error('vendor')); w.document.head.appendChild(s); });
+const pdfName = d => `${String(d.title || 'documento').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'documento'}.pdf`;
+const isBlank = c => { const x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let k = 0; k < x.length; k += 32) if (x[k] < 240 || x[k + 1] < 240 || x[k + 2] < 240) return false; return true; };
+async function savePdf(w, btn){
+  const d = w.document, txt = btn.textContent; btn.disabled = true; btn.textContent = 'Preparando PDF…';
+  try {
+    await vendorIn(w, 'html2canvas'); await vendorIn(w, 'jspdf');
+    d.body.classList.add('pdfx'); await new Promise(r => setTimeout(r, 80));
+    const canvas = await w.html2canvas(d.body, { scale: 2, backgroundColor: '#ffffff', windowWidth: 794, width: 794, useCORS: true, logging: false, ignoreElements: el => !!el.classList?.contains('bar') });
+    const pdf = new w.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
+    const pxmm = canvas.width / 210, pagePx = Math.floor(297 * pxmm);
+    for (let y = 0, i = 0; y < canvas.height; y += pagePx, i++){
+      const h = Math.min(pagePx, canvas.height - y), c = d.createElement('canvas'); c.width = canvas.width; c.height = h;
+      c.getContext('2d').drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h);
+      if (i && isBlank(c)) break; // no agrega una hoja en blanco al final
+      if (i) pdf.addPage();
+      pdf.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, 210, h / pxmm);
+    }
+    pdf.save(pdfName(d));
+  } catch { w.alert('No se pudo armar el PDF aquí. Toca “Imprimir” y en “Destino” elige “Guardar como PDF”.'); }
+  finally { d.body.classList.remove('pdfx'); btn.disabled = false; btn.textContent = txt; }
+}
+const wirePrint = w => { try {
+  w.document.querySelectorAll('[data-print]').forEach(b => b.addEventListener('click', () => { try { w.focus(); w.print(); } catch {} }));
+  w.document.querySelectorAll('[data-pdf]').forEach(b => b.addEventListener('click', () => savePdf(w, b)));
+} catch {} };
 const gErr = err => /does not exist|relation|schema cache|PGRST20[05]/i.test(String(err?.message || err))
   ? 'Este módulo todavía no está activado en la base de datos (falta ejecutar gestion.sql).' : friendly(err);
 
@@ -600,7 +629,8 @@ const DOC_CSS = `:root{--a:#2F6B35;--b:#3E8A43;--soft:#EAF4E4;--ink:#1F2A21;--mu
   .g2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}.cbox{border:1.4px solid var(--line);border-radius:10px;overflow:hidden}.cbox h4{margin:0;background:var(--b);color:#fff;padding:6px 11px;font-size:11.5px;font-weight:400}.cbox div{padding:9px 11px;line-height:1.6}.cbox i{font-style:normal;color:var(--mut)}
   .cbox table td{padding:2px 12px 2px 0}.acc div{padding:6px 11px;line-height:1.3}.acc table{border-collapse:collapse}.acc td{padding:1.5px 12px 1.5px 0;white-space:nowrap}.acc td:last-child{padding-right:0}.acc i{font-size:10.5px}.sig{display:grid;grid-template-columns:1fr 1fr;gap:70px;margin-top:56px;text-align:center}.sig div{border-top:1px solid var(--mut);padding-top:6px;color:var(--mut)}
   .foot{margin-top:28px;text-align:right;color:#666;font-size:10.5px;line-height:1.6}
-  .bar{position:fixed;bottom:14px;right:14px}.bar button{font:inherit;padding:8px 14px;border-radius:8px;border:0;background:var(--a);color:#fff;cursor:pointer}
+  .bar{position:fixed;bottom:14px;right:14px;display:flex;gap:8px;z-index:5}.bar button{font:inherit;padding:8px 14px;border-radius:8px;border:1.5px solid var(--a);background:var(--a);color:#fff;cursor:pointer}.bar button.sec{background:#fff;color:var(--a)}.bar button:disabled{opacity:.6;cursor:wait}
+  body.pdfx{width:794px;padding:38px 38px 30px;margin:0}
   *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .qrz{display:flex;justify-content:flex-end;align-items:center;gap:14px;margin-top:22px;text-align:right;color:#555;font-size:10.5px;line-height:1.6}.qrz img{width:110px;height:110px;border:1.4px solid var(--line);border-radius:8px;padding:4px}.qrz small{color:#888}
   @media print{.bar{display:none}body{padding:14px 0 0}body::before{top:0}@page{size:A4;margin:12mm}}`;
@@ -613,7 +643,7 @@ function docHead(title, tipo, numero, over = {}){
   const mail = c.email || e.correo || '', pd = String(c.phone || '').replace(/\D/g, '');
   if (/^9\d{8}$/.test(pd)) c.phone = pd.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3');
   const wa = String(window.REYNAS?.whatsapp || '').replace(/^51/, ''); if (!c.phone && /^9\d{8}$/.test(wa)) c.phone = wa.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3');
-  return { rs, ruc, html: `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${DOC_CSS}${over.css || ''}</style></head><body><div class="bar"><button type="button" data-print>Imprimir o guardar PDF</button></div>
+  return { rs, ruc, html: `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${DOC_CSS}${over.css || ''}</style></head><body${over.bodyClass ? ` class="${over.bodyClass}"` : ''}><div class="bar" data-html2canvas-ignore><button type="button" data-pdf>Descargar PDF</button><button type="button" class="sec" data-print>Imprimir</button></div>
     <div class="hd"><img src="${LOGO.startsWith('data:') ? LOGO : location.origin + LOGO}" alt="Reyna's Superfoods"><div class="co"><b>${esc(rs)}</b>${dir.map(x => esc(x)).join('<br>')}${c.phone ? `<br>Cel: ${esc(c.phone)}` : ''}${mail ? `<br>${esc(mail)}` : ''}</div>
     <div class="box"><div class="r">${ruc ? 'RUC: ' + esc(ruc) : '&nbsp;'}</div><div class="t">${tipo}</div><div class="n">${over.numLabel || 'Nro.'} ${esc(numero)}</div>${over.boxExtra || ''}</div></div>` };
 }
@@ -715,6 +745,18 @@ function letras(n, cur){
 
 async function renderQuo(){
   const box = $('#gv_quo'); let sel = 'todas', rows = [], clients = [];
+  // el vendedor ve solo sus cotizaciones (lo controla la base); la administradora ve todas, con el nombre de quien la hizo
+  const who = {}; let ME = null;
+  const loadWho = async () => { try {
+    if (typeof aRole !== 'undefined' && aRole === 'staff'){
+      if (ME) return; const [s] = await T('staff', 'select=employee_id,email');
+      const [e] = s?.employee_id ? await T('employees', `select=name,email&id=eq.${Number(s.employee_id)}`) : [];
+      ME = { seller: e?.name || '', seller_email: e?.email || s?.email || '' };
+    } else if (!Object.keys(who).length){
+      const [st, em] = await Promise.all([T('staff', 'select=user_id,employee_id,email'), T('employees', 'select=id,name')]);
+      for (const x of st) who[x.user_id] = em.find(e => e.id === x.employee_id)?.name || x.email || 'Vendedor';
+    }
+  } catch {} };
   box.innerHTML = `<div class="bar g-top"><label class="srch">${ico('search')}<input type="search" placeholder="Buscar por cliente o número…" data-gq aria-label="Buscar cotizaciones"></label>
     <button class="btn sec" type="button" data-gqset>Datos del PDF</button><button class="btn pri" type="button" data-gnew>${ico('plus')}Nueva cotización</button></div>` + '<div data-gaccw></div><div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>';
   const row = r => {
@@ -725,7 +767,7 @@ async function renderQuo(){
     if (!['anulada','facturada'].includes(r.status)) acts.push('<button type="button" data-gvoid class="dan">Anular</button>');
     return `<article class="g-row" data-id="${r.id}">
       <div class="g-row-id"><b>${esc(r.code)}</b><small>${fDate(r.created_at)}</small></div>
-      <div class="g-row-main"><b>${esc(r.customer_name || 'Cliente sin nombre')}</b><small>${r.customer_doc ? esc((DOCS[r.customer_doc_type] || '') + ' ' + r.customer_doc) + ' · ' : ''}${r.items.length} ${r.items.length === 1 ? 'producto' : 'productos'} · ${r.payment_type === 'credito' ? 'crédito' : 'contado'}${r.with_igv === false ? ' · sin IGV' : ''}</small></div>
+      <div class="g-row-main"><b>${esc(r.customer_name || 'Cliente sin nombre')}</b><small>${r.customer_doc ? esc((DOCS[r.customer_doc_type] || '') + ' ' + r.customer_doc) + ' · ' : ''}${r.items.length} ${r.items.length === 1 ? 'producto' : 'productos'} · ${r.payment_type === 'credito' ? 'crédito' : 'contado'}${r.with_igv === false ? ' · sin IGV' : ''}${who[r.created_by] ? ` · <b class="g-by">hecha por ${esc(who[r.created_by])}</b>` : ''}</small></div>
       <div class="g-row-amt">${cm(r.total, r.currency)}</div>
       <div><span class="pill ${QST[r.status][0]}">${QST[r.status][1]}</span></div>
       <div class="g-row-act">${['pendiente','aceptada'].includes(r.status) ? '<button class="btn pri sm" type="button" data-gbill>Pasar a boleta / factura</button>' : ''}<button class="btn sec sm" type="button" data-gprint>${SVG(I.print)}Ver PDF</button>${moreMenu(acts)}</div></article>`;
@@ -742,7 +784,7 @@ async function renderQuo(){
       : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay cotizaciones con ese filtro.</p>';
     box.querySelector('[data-ghow]').innerHTML = rows.length < 3 ? stepsHTML('Así funciona una cotización', ['Toca <b>“Nueva cotización”</b>, escribe el cliente y los productos.', 'Toca <b>“Ver PDF”</b> para guardarla o imprimirla y enviarla.', 'Si el cliente acepta, toca <b>“Pasar a boleta / factura”</b> y se llena sola.']) : '';
   };
-  const load = async () => { try { [rows, clients] = await Promise.all([T('quotes', 'select=*&order=created_at.desc&limit=1000'), T('customers', 'select=id,name,doc_type,doc_number,phone,email&order=name.asc&limit=2000'), loadProds(), loadQSet()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  const load = async () => { try { [rows, clients] = await Promise.all([T('quotes', 'select=*&order=created_at.desc&limit=1000'), T('customers', 'select=id,name,doc_type,doc_number,phone,email&order=name.asc&limit=2000'), loadProds(), loadQSet(), loadWho()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
 
   const openSettings = async () => {
     await loadQSet(); const d = qDefaults();
@@ -775,7 +817,8 @@ async function renderQuo(){
   };
 
   const open = (r, copy) => {
-    const d = qDefaults(), c = { ...d, ...(r?.contact || {}) };
+    // la cotización del vendedor sale "Atendido por" él (su nombre de Empleados)
+    const d = { ...qDefaults(), ...(ME?.seller ? ME : {}) }, c = { ...d, ...(r?.contact || {}) };
     const title = copy ? `Copia de ${r.code}` : r ? `Editar ${r.code}` : 'Nueva cotización';
     drawer(title, `<h3 class="sub">Cliente</h3><datalist id="gCliList">${clients.map(x => `<option value="${esc(x.name)}">${esc(x.doc_number || '')}</option>`).join('')}</datalist><div class="grid2">
       <label class="af span2">Nombre o razón social<input class="a-in" name="cname" list="gCliList" maxlength="200" value="${esc(r?.customer_name || '')}" placeholder="Escríbelo o elige uno de tus clientes guardados"></label>
@@ -818,7 +861,8 @@ async function renderQuo(){
     const sym = () => CUR[gForm.cur.value] || 'S/';
     const showTot = sub => {
       const tt = quoteTotals(sub ?? 0, num(gForm.disc.value), gForm.igvOn.checked);
-      gForm.querySelector('[data-gqtot]').innerHTML = `<div><span>Subtotal</span><b>${sym()} ${S2(tt.subtotal)}</b></div>${tt.discount ? `<div><span>Descuento</span><b>− ${sym()} ${S2(tt.discount)}</b></div>` : ''}<div><span>IGV (18 %)</span><b>${gForm.igvOn.checked ? sym() + ' ' + S2(tt.igv) : 'No incluye'}</b></div><div class="big"><span>Total</span><b>${sym()} ${S2(tt.total)}</b></div>`;
+      gForm.querySelector('[data-gqtot]').innerHTML = `<div><span>Subtotal</span><b>${sym()} ${S2(tt.subtotal)}</b></div>${tt.discount ? `<div><span>Descuento</span><b>− ${sym()} ${S2(tt.discount)}</b></div>` : ''}<div><span>IGV (18 %)</span><b>${gForm.igvOn.checked ? sym() + ' ' + S2(tt.igv) : 'No incluye'}</b></div><div class="big"><span>Total</span><b>${sym()} ${S2(tt.total)}</b></div>`
+        + (gForm.igvOn.checked || !(tt.total > 0) ? '' : `<p class="g-note">Si después el cliente pide boleta o factura, el precio no cambia: se emite por ${sym()} ${S2(tt.total)} y el IGV (${sym()} ${S2(tt.total - Math.round(tt.total / 1.18 * 100) / 100)}) sale de ese monto.</p>`);
     };
     let lastSub = 0;
     const recalc = wireLines('price', sub => { lastSub = sub; showTot(sub); });
@@ -848,7 +892,7 @@ async function renderQuo(){
           doc: r.customer_doc_type === 'ruc' ? 'factura' : 'boleta', currency: r.currency || 'PEN', pago: r.payment_type,
           items: r.items.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, pid: i.pid, value: r.with_igv === false ? Math.round(i.price * f / 1.18 * 1e6) / 1e6 : Math.round(i.price * f * 1e6) / 1e6, igv: 'gravado' })) });
         if (r.status === 'pendiente'){ await UPD('quotes', r.id, { status:'aceptada' }); r.status = 'aceptada'; draw(); }
-        aMsg(`La cotización ${r.code} se copió a la ${r.customer_doc_type === 'ruc' ? 'factura' : 'boleta'}. Revisa y toca “Emitir”.`);
+        aMsg(`La cotización ${r.code} se copió a la ${r.customer_doc_type === 'ruc' ? 'factura' : 'boleta'}${r.with_igv === false ? ` con el mismo precio (${CUR[r.currency] || 'S/'} ${S2(Number(r.total) || 0)}, el IGV va incluido)` : ''}. Revisa y toca “Emitir”.`);
       }
       if (e.target.closest('[data-gdone]')){ await UPD('quotes', r.id, { status:'facturada' }); aMsg(`${r.code} marcada como facturada.`); await load(); }
       if (e.target.closest('[data-gvoid]') && confirm(`¿Anular la cotización ${r.code}?`)){ await UPD('quotes', r.id, { status:'anulada' }); aMsg(`${r.code} anulada.`); await load(); }
@@ -1357,7 +1401,23 @@ async function renderOc(){
 }
 
 /* ---------- Calidad: fichas técnicas y certificados de calidad (contenido de los modelos de Reyna, diseño verde aprobado) ---------- */
-let SHEETS = [], CERTS = [], PENDING_CERT = null;
+let SHEETS = [], CERTS = [], PENDING_CERT = null, QSIG = null;
+// firma virtual del certificado (la cambia solo la administradora; el vendedor la ve al imprimir)
+const loadQSig = async () => { try { const r = await T('quality_settings', 'select=value&id=eq.1'); QSIG = r[0]?.value || {}; } catch { QSIG = {}; } return QSIG; };
+// firma subida: se achica (máx. 600×220) y el fondo claro se vuelve transparente para que se vea limpia sobre la línea
+const sigFromFile = f => new Promise((ok, fail) => {
+  const url = URL.createObjectURL(f), im = new Image();
+  im.onload = () => { try {
+    const k = Math.min(1, 600 / im.width, 220 / im.height), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k));
+    const x = c.getContext('2d'); x.drawImage(im, 0, 0, c.width, c.height);
+    const px = x.getImageData(0, 0, c.width, c.height), a = px.data;
+    for (let i = 0; i < a.length; i += 4){ const l = (a[i] + a[i + 1] + a[i + 2]) / 3; if (l > 200) a[i + 3] = 0; else if (l > 150) a[i + 3] = Math.round(a[i + 3] * (200 - l) / 50); }
+    x.putImageData(px, 0, 0); URL.revokeObjectURL(url); ok(c.toDataURL('image/png'));
+  } catch (e) { URL.revokeObjectURL(url); fail(e); } };
+  im.onerror = () => { URL.revokeObjectURL(url); fail(new Error('img')); };
+  im.src = url;
+});
 const loadSheets = async () => (SHEETS = await T('tech_sheets', 'select=*&order=product_name.asc'));
 const loadCerts = async () => (CERTS = await T('quality_certs', 'select=*&order=created_at.desc&limit=2000'));
 const UP = s => String(s || '').toUpperCase();
@@ -1402,9 +1462,9 @@ const certFromSheet = s => {
     packaging: (t => t ? `${t[0].toUpperCase()}${t.slice(1)} (envase primario)` : '')(String(d.pack1 || '').replace(/\.$/, '').replace(/\s*\(presentaci[oó]n[^)]*\)/i, '').replace(/^envase\s+/i, '').trim()),
     org: (d.sensory || []).map(([k, v]) => [/^aspecto$/i.test(k) ? 'Apariencia' : k, v, 'Conforme']), fq: (d.physchem || []).map(([k, v]) => [k, v, 'Conforme']) } };
 };
-// siguiente número: continúa la numeración de Reyna (su último en papel: COA-00491-2026)
+// siguiente número: continúa la numeración de Reyna (su último en Word: COA-00492-2026, Harina de berenjena)
 const nextCertCode = () => { const y = new Date(Date.now() - 5 * 3600e3).getUTCFullYear(), ns = CERTS.map(c => +(String(c.code).match(/^COA-(\d+)-\d{4}$/i) || [])[1]).filter(Boolean);
-  return `COA-${String(ns.length ? Math.max(...ns) + 1 : 492).padStart(5, '0')}-${y}`; };
+  return `COA-${String(ns.length ? Math.max(...ns) + 1 : 493).padStart(5, '0')}-${y}`; };
 
 const QC_CSS = `.wm{position:fixed;left:50%;top:56%;transform:translate(-50%,-50%) rotate(-55deg);font:700 56px/1 Arial,Helvetica,sans-serif;color:#7DB86B;opacity:.12;white-space:nowrap;pointer-events:none;z-index:0;letter-spacing:3px}
   .hd,.qt,table,.q-h,.cbox,.q-sig,.q-end{position:relative;z-index:1}
@@ -1417,19 +1477,24 @@ const QC_CSS = `.wm{position:fixed;left:50%;top:56%;transform:translate(-50%,-50
   .q-kv{display:grid;grid-template-columns:96px 1fr;column-gap:8px}
   .q-h{margin:16px 0 0;font-size:12.5px;color:var(--a)}table.q3{margin-top:6px}table.q3 td{text-align:center;padding:3px 6px;background:rgba(255,255,255,.55)}
   .q-st{margin-top:16px}.q-st div{line-height:1.45}
-  .q-sig{display:grid;grid-template-columns:1fr 1fr;margin-top:36px;border:1.4px solid var(--line);border-radius:10px;overflow:hidden;text-align:center}
-  .q-sig div{padding:0 10px 7px;border-left:1px solid #D6EACC}.q-sig div:first-of-type{border-left:0}.q-sig span{display:block;background:var(--soft);color:var(--a);font-weight:700;margin:0 -10px 6px;padding:5px}
-  .q-sig p{grid-column:1 / -1;margin:0;padding:6px;border-top:1px solid #D6EACC;font-style:italic;font-weight:700;font-size:10.5px;color:var(--mut)}
-  .fk .qt{margin:14px 0 0}.fk .qt h1{font-size:18px}.fk table.qk{margin-top:10px}.fk table.qk th{padding:4px 9px}.fk table.qk td{padding:3.5px 9px;line-height:1.3;font-size:11.3px}.fk .q-sig{margin-top:20px}
-  .q-sig,.q-st,table.q3{break-inside:avoid}
-  .q-end{display:flex;justify-content:space-between;align-items:flex-end;margin-top:24px;gap:20px}.q-firma{border-top:1px solid var(--mut);padding-top:6px;min-width:220px;text-align:center}.q-firma small{display:block;color:var(--mut)}`;
+  .q-sig{display:grid;grid-template-columns:1fr 1fr;border:1.2px solid var(--line);border-radius:8px;overflow:hidden;text-align:center;font-size:11px;line-height:1.3}
+  .q-sig div{padding:0 8px 3px;border-left:1px solid #D6EACC}.q-sig div:first-of-type{border-left:0}.q-sig span{display:block;background:var(--soft);color:var(--a);font-weight:700;margin:0 -8px 3px;padding:3px}
+  .q-sig p{grid-column:1 / -1;margin:0;padding:3px;border-top:1px solid #D6EACC;font-style:italic;font-weight:700;font-size:9.5px;color:var(--mut)}
+  .fk .qt{margin:14px 0 0}.fk .qt h1{font-size:18px}.fk table.qk{margin-top:10px}.fk table.qk th{padding:4px 9px}.fk table.qk td{padding:3.5px 9px;line-height:1.3;font-size:11.3px}
+  .q-sig,.q-st,table.q3,.q-end{break-inside:avoid}
+  .q-end{display:flex;justify-content:space-between;align-items:flex-end;gap:20px}.q-firma{min-width:230px;text-align:center}
+  .q-firma img{display:block;max-width:220px;max-height:78px;margin:0 auto 2px;object-fit:contain}.q-line{border-top:1px solid var(--mut);padding-top:5px}.q-line small{display:block;color:var(--mut)}
+  /* el cuadro de firmas va al pie de la hoja (en pantalla, al imprimir y en el PDF) */
+  body.qpage{display:flex;flex-direction:column;min-height:262mm}body.qpage>.fk,body.qpage>.qc{flex:1 0 auto;display:flex;flex-direction:column}
+  .fk .q-sig,.qc .q-end{margin-top:auto}.fk table.qk{margin-bottom:14px}.qc .q-st,.qc table.q3:last-of-type{margin-bottom:22px}
+  @media print{body.qpage{min-height:272mm}}body.qpage.pdfx{min-height:1118px}body.pdfx .wm{position:absolute;top:600px}`;
 
 function printSheet(s){
   const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver la ficha técnica.', 'err'); return; }
   const d = s.data || {}, sci = String(d.sci || '').trim();
   const it = t => { const x = nl(t); return sci ? x.replace(new RegExp(escRe(esc(sci)), 'gi'), m => `<i>${m}</i>`) : x; };
   const kv = rows => (rows || []).filter(r => r[0] || r[1]).map(([k, v]) => `<div class="q-kv"><span>${esc(k)}:</span><span>${esc(v)}</span></div>`).join('');
-  const H = docHead(`Ficha técnica ${s.code} ${s.product_name}`, 'FICHA TÉCNICA DE PRODUCTO TERMINADO', s.code, { numLabel: 'Código:', css: QC_CSS,
+  const H = docHead(`${s.code} ${UP(s.product_name)}`, 'FICHA TÉCNICA DE PRODUCTO TERMINADO', s.code, { numLabel: 'Código:', css: QC_CSS, bodyClass: 'qpage',
     boxExtra: `<div class="vx">Versión: ${esc(s.version)} · Revisión: ${esc(s.revision)}${s.approved_on ? `<br>Fecha de aprobación: ${dmyS(s.approved_on)}` : ''}</div>` });
   const rows = [
     ['Nombre del producto', `<b>${esc(UP(s.product_name))}</b>`], ['Descripción', it(d.description)], ['Composición', nl(d.composition)],
@@ -1448,18 +1513,19 @@ function printSheet(s){
 }
 function printCert(c){
   const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver el certificado.', 'err'); return; }
-  const d = c.data || {}, H = docHead(`Certificado de calidad ${c.code} ${c.product_name}`, 'CERTIFICADO DE CALIDAD', c.code, { css: QC_CSS });
+  const d = c.data || {}, H = docHead(`${c.code} ${UP(c.product_name)}`, 'CERTIFICADO DE CALIDAD', c.code, { css: QC_CSS, bodyClass: 'qpage' });
+  const sg = QSIG || {}, signer = d.signer || '', img = signer && /^data:image\/(png|jpeg);base64,/.test(sg.signature || '') ? sg.signature : '';
   const info = [['N° certificado', esc(c.code)], ['Producto', esc(c.product_name)], ['Nombre científico', d.sci ? `<i>${esc(d.sci)}</i>` : ''], ['Parte utilizada', esc(d.part)],
     ['Origen', esc(d.origin)], ['Número de lote', esc(c.lot)], ['F. producción', esc(d.production)], ['Vida útil', esc(d.shelf)], ['Empaque', esc(d.packaging)], ['Cantidad', esc(d.quantity)]].filter(([, v]) => v);
   const tbl = (h, rows) => `<table class="it q3"><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(r => `<tr>${h.map((_, i) => `<td>${esc(r[i] || '')}</td>`).join('')}</tr>`).join('')}</table>`;
-  w.document.write(H.html + `<div class="wm">${esc(H.rs)}</div>
+  w.document.write(H.html + `<div class="wm">${esc(H.rs)}</div><div class="qc">
     <div class="qt"><h1>${esc(UP(c.product_name))}</h1>${c.status === 'anulado' ? '<p class="anul">ANULADO</p>' : ''}</div>
     <table class="qk">${info.map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join('')}</table>
     ${d.org?.length ? `<h3 class="q-h">Características organolépticas</h3>${tbl(['Parámetro', 'Especificación', 'Resultado'], d.org)}` : ''}
     ${d.fq?.length ? `<h3 class="q-h">Características fisicoquímicas</h3>${tbl(['Prueba', 'Especificación', 'Resultado'], d.fq)}` : ''}
     ${d.storage ? `<div class="cbox q-st"><h4>Condiciones de almacenamiento</h4><div>${nl(d.storage)}</div></div>` : ''}
-    <div class="q-end"><span><b>Fecha:</b> ${dmyS(c.date)}</span>${d.signer ? `<div class="q-firma">${esc(d.signer)}<small>Control de calidad</small></div>` : ''}</div>
-    </body></html>`);
+    <div class="q-end"><span><b>Fecha:</b> ${dmyS(c.date)}</span>${signer ? `<div class="q-firma">${img ? `<img src="${img}" alt="Firma">` : ''}<div class="q-line">${esc(signer)}<small>${esc(sg.role || 'Control de calidad')}</small></div></div>` : ''}</div>
+    </div></body></html>`);
   w.document.close(); wirePrint(w);
 }
 
@@ -1483,13 +1549,13 @@ async function renderFic(){
     const edit = s && !copy, last = SHEETS.find(x => x.data?.made_by);
     const d = { ...SHEET_DEF, ...(last ? { made_by: last.data.made_by, approved_by: last.data.approved_by } : {}), ...(s?.data || {}) };
     if (copy) Object.assign(d, { sci: '', description: '', composition: '' });
-    const code = edit ? s.code : (copy ? 'F-SGCIA-RS-' : (s?.code || 'F-SGCIA-RS-'));
+    const code = edit ? s.code : (copy ? 'F-SGCIA-' : (s?.code || 'F-SGCIA-'));
     drawer(edit ? `Editar ficha ${s.code}` : 'Nueva ficha técnica', `
       <p class="hint">Viene llena con los textos de tu ficha de cúrcuma: cambia solo lo de este producto.</p>
       <h3 class="sub">1. Producto</h3><div class="grid2">
       ${qf('pname', 'Nombre del producto *', copy ? '' : s?.product_name, { ph: 'Ej.: Harina de cúrcuma' })}
       <label class="af">Producto del inventario (opcional)<select class="a-in" name="pid">${prodOpts(copy ? '' : s?.product_id || '')}</select></label>
-      ${qf('code', 'Código de la ficha *', code, { max: 40, ph: 'Ej.: F-SGCIA-RS-121' })}
+      ${qf('code', 'Código de la ficha *', code, { max: 40, ph: 'Ej.: F-SGCIA-APP-121', help: 'Como en tus archivos: F-SGCIA-APP-… o F-SGCIA-RS-…' })}
       ${qf('apr', 'Fecha de aprobación', edit ? s.approved_on : '', { type: 'date' })}
       ${qf('ver', 'Versión', s?.version || '01', { max: 10 })}${qf('rev', 'Revisión', s?.revision || '00', { max: 10 })}</div>
       <h3 class="sub">2. Descripción y composición</h3><div class="grid2">
@@ -1543,6 +1609,7 @@ async function renderFic(){
 async function renderCoa(){
   const box = $('#gv_coa');
   box.innerHTML = topBar('Buscar por número, producto o lote…', 'Nuevo certificado') + '<div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>';
+  box.querySelector('[data-gnew]').insertAdjacentHTML('beforebegin', '<button class="btn sec" type="button" data-gsig>Firma del certificado</button>');
   const row = c => { const off = c.status === 'anulado', acts = off ? [] : ['<button type="button" data-gedit>Editar</button>'];
     acts.push('<button type="button" data-gdup>Duplicar para otro lote</button>'); if (!off) acts.push('<button type="button" data-gvoid class="dan">Anular</button>');
     return `<article class="g-row g-row-c${off ? ' off' : ''}" data-id="${c.id}">
@@ -1556,14 +1623,36 @@ async function renderCoa(){
       : rs.length ? `<div class="g-rows">${rs.map(row).join('')}</div>` : '<p class="aempty">No hay certificados con esa búsqueda.</p>';
     box.querySelector('[data-ghow]').innerHTML = CERTS.length < 3 ? stepsHTML('Así funciona un certificado', ['Toca <b>“Nuevo certificado”</b> y elige la ficha técnica del producto: se llena solo.', 'Escribe el <b>lote</b>, la fecha de producción y la cantidad, y revisa los resultados.', 'Toca <b>“Guardar y ver PDF”</b>. Para el siguiente lote usa <b>“Duplicar”</b>.']) : '';
   };
-  const load = async () => { try { await Promise.all([loadCerts(), loadSheets().catch(() => [])]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  const load = async () => { try { await Promise.all([loadCerts(), loadSheets().catch(() => []), loadQSig()]); draw(); } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; } };
+  const openSig = () => {
+    const s = QSIG || {}; let sig = s.signature || '';
+    drawer('Firma del certificado de calidad', `<p class="hint">Sale al pie de cada certificado, sobre el nombre del responsable. Sube una foto o imagen de la firma, mejor en papel blanco: el fondo se quita solo.</p><div class="grid2">
+      ${qf('signer', 'Responsable *', s.signer || '', { ph: 'Ej.: Flor Huamán' })}${qf('role', 'Cargo', s.role || 'Control de calidad')}</div>
+      <div class="q-sigbox"><div class="q-sigprev" data-sigprev>${sig ? `<img src="${sig}" alt="Firma actual">` : '<span>Todavía no hay firma</span>'}</div>
+      <label class="btn sec">Subir firma<input type="file" accept="image/png,image/jpeg" data-sigfile hidden></label>
+      <button class="btn ghost sm" type="button" data-sigdel${sig ? '' : ' hidden'}>Quitar firma</button></div>`, async () => {
+      const signer = fv('signer'); if (!signer) return bad('Escribe el nombre del responsable.');
+      if (sig.length > 350000) return bad('La firma quedó muy pesada. Prueba con una foto más pequeña o recortada.');
+      const value = { ...(QSIG || {}), signer, role: fv('role') || 'Control de calidad', signature: sig || null };
+      await sb('/rest/v1/quality_settings?on_conflict=id', { method:'POST', auth:true, prefer:'resolution=merge-duplicates,return=minimal', body:{ id:1, value, updated_at:new Date().toISOString() } });
+      QSIG = value; aMsg('Firma guardada: ya sale en los certificados.'); return true;
+    }, 'Guardar firma');
+    const prev = gForm.querySelector('[data-sigprev]'), del = gForm.querySelector('[data-sigdel]');
+    gForm.querySelector('[data-sigfile]').addEventListener('change', async e => {
+      const f = e.target.files?.[0]; if (!f) return;
+      if (f.size > 8e6) return bad('La imagen pesa mucho (máximo 8 MB).');
+      try { sig = await sigFromFile(f); prev.innerHTML = `<img src="${sig}" alt="Firma nueva">`; del.hidden = false; $('#gErr').textContent = ''; }
+      catch { bad('No se pudo leer la imagen. Prueba con una foto en JPG o PNG.'); }
+    });
+    del.addEventListener('click', () => { sig = ''; prev.innerHTML = '<span>Sin firma</span>'; del.hidden = true; });
+  };
   const open = (c, mode = 'new') => {
     const edit = mode === 'edit', d = c?.data || {};
     drawer(edit ? `Editar ${c.code}` : 'Nuevo certificado de calidad', `
       <h3 class="sub">1. Producto y lote</h3><div class="grid2">
       <label class="af span2">Ficha técnica del producto<select class="a-in" name="sheet"><option value="">— Sin ficha (lo escribo yo) —</option>${SHEETS.map(s => `<option value="${s.id}"${s.id === c?.sheet_id ? ' selected' : ''}>${esc(UP(s.product_name))} · ${esc(s.code)}</option>`).join('')}</select><small>Al elegirla se llenan solos los datos y las características (o los del último certificado de ese producto).</small></label>
       ${qf('pname', 'Producto *', c?.product_name, { ph: 'Ej.: Harina de soya' })}
-      ${qf('code', 'N° de certificado *', c?.code || nextCertCode(), { max: 40, help: !edit && !CERTS.length ? 'Tu último certificado fue el COA-00491-2026. Si hiciste otros después, cambia el número.' : '' })}
+      ${qf('code', 'N° de certificado *', c?.code || nextCertCode(), { max: 40, help: !edit && !CERTS.length ? 'Tu último certificado en Word fue el COA-00492-2026 (Harina de berenjena). Si hiciste otros después, cambia el número.' : '' })}
       ${qf('date', 'Fecha *', c?.date || today(), { type: 'date' })}
       ${qf('lot', 'Número de lote *', c?.lot, { max: 60, ph: 'Ej.: HSNN211027' })}
       ${qf('prod', 'F. producción', d.production, { ph: 'Ej.: Octubre 2026' })}
@@ -1576,7 +1665,7 @@ async function renderCoa(){
       <h3 class="sub">4. Características fisicoquímicas</h3>${qRows('fq', d.fq || [['Humedad', '< 10%', 'Conforme'], ['Granulometría', '80 mesh', 'Conforme']], ['Prueba', 'Especificación', 'Resultado'])}
       <h3 class="sub">5. Almacenamiento y firma</h3><div class="grid2">
       ${qf('stor', 'Condiciones de almacenamiento', d.storage ?? 'Entre 18 y 20 °C. Mantener en lugar fresco y seco, evitar el contacto directo con la luz solar.', { ta: true })}
-      ${qf('signer', 'Responsable de calidad (opcional)', d.signer, { span: true, ph: 'Si lo escribes, sale con una línea de firma' })}</div>`, async () => {
+      ${qf('signer', 'Responsable de calidad (opcional)', d.signer ?? (QSIG?.signer || ''), { span: true, ph: 'Si lo escribes, sale con su firma al pie de la hoja', help: QSIG?.signature ? 'Con la firma virtual guardada en “Firma del certificado”.' : '' })}</div>`, async () => {
       const code = fv('code').toUpperCase(), name = fv('pname'), lot = fv('lot');
       if (!name) return bad('Escribe el producto.');
       if (code.length < 3) return bad('Escribe el número del certificado (ej.: COA-00492-2026).');
@@ -1598,6 +1687,7 @@ async function renderCoa(){
   };
   box.querySelector('[data-gq]').addEventListener('input', draw);
   box.addEventListener('click', async e => {
+    if (e.target.closest('[data-gsig]')) return openSig();
     if (e.target.closest('[data-gnew]')) return open(null);
     const el = e.target.closest('[data-id]'); if (!el) return;
     const c = CERTS.find(x => String(x.id) === el.dataset.id); if (!c) return;

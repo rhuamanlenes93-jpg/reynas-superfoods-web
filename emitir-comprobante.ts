@@ -17,7 +17,7 @@
 // Mientras FACTUS_URL no exista (y no esté el modo S3), la función responde { ok:false, code:'sin_api' }
 // y el comprobante queda "pendiente" para emitirse después desde el panel.
 //
-// Solo la usan administradores: se revisa el usuario en la tabla public.admins.
+// La usan los administradores (tabla public.admins); el vendedor activo (public.staff) solo para emitir guías.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { AwsClient } from 'https://esm.sh/aws4fetch@1.0.20';
@@ -51,17 +51,19 @@ async function handle(req: Request): Promise<Response> {
 
   const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
 
-  // 1) ¿Quién llama? Debe ser un administrador.
+  // 1) ¿Quién llama? Un administrador; o el vendedor, que solo puede emitir guías de remisión (pedido de Reyna, 18/12/2026).
   const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
   const { data: userData } = await db.auth.getUser(jwt);
   const user = userData?.user;
   if (!user) return json({ ok: false, message: 'Sesión no válida' }, 401);
-  const { data: adm } = await db.from('admins').select('user_id').eq('user_id', user.id).maybeSingle();
-  if (!adm) return json({ ok: false, message: 'Sin permiso' }, 403);
-
   // deno-lint-ignore no-explicit-any
   let body: any = {};
   try { body = await req.json(); } catch { /* sin cuerpo */ }
+  const { data: adm } = await db.from('admins').select('user_id').eq('user_id', user.id).maybeSingle();
+  if (!adm) {
+    const { data: stf } = await db.from('staff').select('user_id').eq('user_id', user.id).eq('active', true).maybeSingle();
+    if (!stf || body.action !== 'guia') return json({ ok: false, message: 'Sin permiso' }, 403);
+  }
   const base = (Deno.env.get('FACTUS_URL') || '').replace(/\/?$/, '/');
   const s3 = (Deno.env.get('FACTUS_MODE') || '').toLowerCase() === 's3';
   if (body.action === 'estado') return json({ ok: true, configurado: base !== '/' || s3, modo: s3 ? 's3' : 'api' });

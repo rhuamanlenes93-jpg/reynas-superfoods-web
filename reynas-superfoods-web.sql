@@ -1032,3 +1032,49 @@ create policy factus_notifications_admin_read on public.factus_notifications for
 revoke all on public.factus_notifications from anon;
 revoke insert, update, delete on public.factus_notifications from authenticated;
 grant select on public.factus_notifications to authenticated;
+
+-- 33. Firma virtual del certificado de calidad y permisos del vendedor (aplicado 18/12/2026, pedido de Reyna):
+--     fichas técnicas, certificados, guías de remisión y órdenes de compra. El vendedor no borra; recibir mercadería
+--     (compra y costo) sigue siendo solo de la administradora. La firma la cambia solo la administradora.
+create table public.quality_settings (
+  id int primary key default 1 check (id = 1),
+  value jsonb not null default '{}'::jsonb check (jsonb_typeof(value) = 'object' and pg_column_size(value) < 400000),
+  updated_at timestamptz not null default now()
+);
+alter table public.quality_settings enable row level security;
+create policy quality_settings_admin on public.quality_settings for all to authenticated using ((select private.is_admin())) with check ((select private.is_admin()));
+create policy quality_settings_staff_read on public.quality_settings for select to authenticated using ((select private.is_staff()));
+revoke all on public.quality_settings from anon;
+grant select, insert, update, delete on public.quality_settings to authenticated;
+
+create policy tech_sheets_staff_read on public.tech_sheets for select to authenticated using ((select private.is_staff()));
+create policy tech_sheets_staff_insert on public.tech_sheets for insert to authenticated with check ((select private.is_staff()));
+create policy tech_sheets_staff_update on public.tech_sheets for update to authenticated using ((select private.is_staff())) with check ((select private.is_staff()));
+create policy quality_certs_staff_read on public.quality_certs for select to authenticated using ((select private.is_staff()));
+create policy quality_certs_staff_insert on public.quality_certs for insert to authenticated with check ((select private.is_staff()));
+create policy quality_certs_staff_update on public.quality_certs for update to authenticated using ((select private.is_staff())) with check ((select private.is_staff()));
+create policy dispatch_guides_staff_read on public.dispatch_guides for select to authenticated using ((select private.is_staff()));
+create policy dispatch_guides_staff_insert on public.dispatch_guides for insert to authenticated with check ((select private.is_staff()));
+create policy dispatch_guides_staff_update on public.dispatch_guides for update to authenticated using ((select private.is_staff())) with check ((select private.is_staff()));
+create policy purchase_orders_staff_read on public.purchase_orders for select to authenticated using ((select private.is_staff()));
+create policy purchase_orders_staff_insert on public.purchase_orders for insert to authenticated with check ((select private.is_staff()) and status in ('pendiente', 'enviada', 'anulada'));
+create policy purchase_orders_staff_update on public.purchase_orders for update to authenticated using ((select private.is_staff()) and status in ('pendiente', 'enviada'))
+  with check ((select private.is_staff()) and status in ('pendiente', 'enviada', 'anulada'));
+create policy suppliers_staff_read on public.suppliers for select to authenticated using ((select private.is_staff()));
+create policy suppliers_staff_insert on public.suppliers for insert to authenticated with check ((select private.is_staff()));
+create policy branches_staff_read on public.branches for select to authenticated using ((select private.is_staff()));
+
+-- 34. Cada cotización guarda quién la hizo (aplicado 18/12/2026). El vendedor ve y edita solo las suyas; la administradora ve todas.
+--     Las que ya existían son de la administradora: quedan sin autor y el vendedor no las ve.
+alter table public.quotes add column created_by uuid default auth.uid() references auth.users(id) on delete set null;
+create index quotes_created_by_idx on public.quotes (created_by);
+drop policy if exists quotes_staff_read on public.quotes;
+drop policy if exists quotes_staff_insert on public.quotes;
+drop policy if exists quotes_staff_update on public.quotes;
+create policy quotes_staff_read on public.quotes for select to authenticated
+  using ((select private.is_staff()) and created_by = (select auth.uid()));
+create policy quotes_staff_insert on public.quotes for insert to authenticated
+  with check ((select private.is_staff()) and created_by = (select auth.uid()));
+create policy quotes_staff_update on public.quotes for update to authenticated
+  using ((select private.is_staff()) and created_by = (select auth.uid()))
+  with check ((select private.is_staff()) and created_by = (select auth.uid()));

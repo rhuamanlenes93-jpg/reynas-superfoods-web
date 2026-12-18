@@ -313,7 +313,8 @@ function aMsg(t, kind = 'ok'){
 }
 // Rol de quien entra: 'admin' (todo el panel) o 'staff' (vendedor: solo inventario y cotizaciones)
 let aRole = null;
-const STAFF_VIEWS = ['inv', 'quo']; // el vendedor solo ve Inventario y Cotizaciones (pedido de Reyna)
+// el vendedor ve Inventario, Cotizaciones, Fichas técnicas, Certificados de calidad, Guías de remisión y Órdenes de compra (pedido de Reyna, 18/12)
+const STAFF_VIEWS = ['inv', 'quo', 'fic', 'coa', 'gui', 'oc'];
 async function isAdminUser(){
   aRole = null;
   try { if ((await sb('/rest/v1/admins?select=user_id', { auth:true })).length > 0) aRole = 'admin'; } catch {}
