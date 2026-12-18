@@ -1078,3 +1078,7 @@ create policy quotes_staff_insert on public.quotes for insert to authenticated
 create policy quotes_staff_update on public.quotes for update to authenticated
   using ((select private.is_staff()) and created_by = (select auth.uid()))
   with check ((select private.is_staff()) and created_by = (select auth.uid()));
+
+-- 35. Cotización con "el precio ya incluye el IGV" (aplicado 18/12/2026, pedido de Reyna): el total queda como se cotizó
+--     y el IGV se desglosa adentro (en el PDF los precios salen sin IGV).
+alter table public.quotes add column igv_included boolean not null default false;

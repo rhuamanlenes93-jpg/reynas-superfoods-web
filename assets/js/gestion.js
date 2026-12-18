@@ -607,7 +607,15 @@ const accRow = (a = {}) => {
     + `<button class="btn icon" type="button" data-adel aria-label="Quitar cuenta">${ico('x')}</button></div>`;
 };
 // subtotal (sin IGV) − descuento = base; IGV 18 % opcional sobre la base
-const quoteTotals = (sub, disc, igvOn) => { const base = Math.max(0, Math.round((sub - disc) * 100) / 100); const igv = igvOn ? Math.round(base * 18) / 100 : 0; return { subtotal: Math.round(sub * 100) / 100, discount: disc, igv, total: Math.round((base + igv) * 100) / 100 }; };
+// con incl ("el precio ya incluye el IGV"): el total es lo escrito y el IGV sale de adentro; show = subtotal y descuento sin IGV para mostrar
+const quoteTotals = (sub, disc, igvOn, incl = false) => {
+  const R = x => Math.round(x * 100) / 100;
+  if (igvOn && incl){ const total = Math.max(0, R(sub - disc)), ss = R(sub / 1.18), sd = R(disc / 1.18), base = R(ss - sd);
+    return { subtotal: R(sub), discount: disc, igv: R(total - base), total, show: { sub: ss, disc: sd } }; }
+  const base = Math.max(0, R(sub - disc)), igv = igvOn ? Math.round(base * 18) / 100 : 0;
+  return { subtotal: R(sub), discount: disc, igv, total: R(base + igv), show: { sub: R(sub), disc } };
+};
+const igvModeOf = r => r?.with_igv === false ? 'sin' : r?.igv_included ? 'incl' : 'mas';
 
 /* Diseño de los documentos impresos (cotización y guía): verde pastel, el mismo modelo de factura que aprobó Reyna (15/12) */
 const DOC_CSS = `:root{--a:#2F6B35;--b:#3E8A43;--soft:#EAF4E4;--ink:#1F2A21;--mut:#526156;--line:#BFDDB2;--name:#2F6B35}
@@ -652,7 +660,9 @@ function printQuote(r){
   const c = { ...qDefaults(), ...(r.contact || {}) }, sym = CUR[r.currency] || 'S/', m = v => `${sym} ${S2(Number(v) || 0)}`;
   // las cuentas en la moneda de la cotización van primero
   const off = a => a.currency && a.currency !== (r.currency || 'PEN') ? 1 : 0, accs = [...(QSET?.accounts || [])].sort((a, b) => off(a) - off(b));
-  const sub = r.subtotal ?? lineTotal(r.items), disc = Number(r.discount) || 0, igv = r.igv ?? 0;
+  // con "el precio ya incluye el IGV": precio e importe salen sin IGV y el IGV aparte, con el mismo total
+  const incl = r.with_igv !== false && !!r.igv_included, k = incl ? 1 / 1.18 : 1;
+  const sub = (r.subtotal ?? lineTotal(r.items)) * k, disc = (Number(r.discount) || 0) * k, igv = r.igv ?? 0;
   const H = docHead(`Cotización ${r.code}`, 'COTIZACIÓN', r.code, { email: c.email, phone: c.phone });
   const until = r.valid_until ? fDate(r.valid_until) : (r.valid_days != null ? fDate(new Date(new Date(r.created_at || Date.now()).getTime() + r.valid_days * 864e5)) : '-');
   const kvs = (rows, cls = '') => `<div class="kv ${cls}">${rows.filter(x => x[1]).map(([k, v]) => `<span>${esc(k)}</span><div>: ${esc(v)}</div>`).join('')}</div>`;
@@ -662,7 +672,7 @@ function printQuote(r){
     <div class="cl">${kvs([['Señor(es)', r.customer_name || '-'], [docL, r.customer_doc || ''], ['Correo', c.customer_email], ['Teléfono', c.customer_phone]])}
     ${kvs([['Fecha', fDate(r.created_at || new Date())], ['Válida hasta', until + (r.valid_days != null ? ` (${r.valid_days} días)` : '')], ['Condición de pago', r.payment_type === 'credito' ? 'CRÉDITO' : 'CONTADO'], ['Moneda', r.currency === 'USD' ? 'DÓLARES' : 'SOLES']], 'kv2')}</div>
     <table class="it"><tr><th>Ítem</th><th>Descripción</th><th>Cantidad</th><th>U.M.</th><th>Precio Unit.</th><th>Importe</th></tr>
-    ${r.items.map((i, n) => `<tr${n === r.items.length - 1 && fill ? ' class="f"' : ''}><td class="c">${n + 1}</td><td>${esc(String(i.name || '').toUpperCase())}</td><td class="r">${S2(Number(i.qty) || 0)}</td><td class="c">${esc(i.unit || 'NIU')}</td><td class="r">${S2(Number(i.price) || 0)}</td><td class="r">${S2((Number(i.qty) || 0) * (Number(i.price) || 0))}</td></tr>`).join('')}</table>
+    ${r.items.map((i, n) => `<tr${n === r.items.length - 1 && fill ? ' class="f"' : ''}><td class="c">${n + 1}</td><td>${esc(String(i.name || '').toUpperCase())}</td><td class="r">${S2(Number(i.qty) || 0)}</td><td class="c">${esc(i.unit || 'NIU')}</td><td class="r">${incl ? V4((Number(i.price) || 0) * k) : S2(Number(i.price) || 0)}</td><td class="r">${S2((Number(i.qty) || 0) * (Number(i.price) || 0) * k)}</td></tr>`).join('')}</table>
     <div class="son"><b>SON:</b>${esc(letras(Number(r.total) || 0, r.currency))}</div>
     <div class="bt"><div class="obs"><b>Observaciones:</b>${r.notes ? `<p>${esc(r.notes)}</p>` : ''}<p>${r.with_igv !== false ? 'Precios unitarios sin IGV; el IGV se suma en el total.' : 'Precio unitario sin IGV.'}</p><p class="web">${esc(location.host)}</p></div>
     <div class="tot"><span>Subtotal</span><b>${m(sub)}</b>${disc ? `<span>Descuento</span><b>− ${m(disc)}</b>` : ''}${r.with_igv !== false ? `<span>IGV (18 %)</span><b>${m(igv)}</b>` : ''}<span class="T">TOTAL</span><b class="TV">${m(r.total)}</b></div></div>
@@ -767,7 +777,7 @@ async function renderQuo(){
     if (!['anulada','facturada'].includes(r.status)) acts.push('<button type="button" data-gvoid class="dan">Anular</button>');
     return `<article class="g-row" data-id="${r.id}">
       <div class="g-row-id"><b>${esc(r.code)}</b><small>${fDate(r.created_at)}</small></div>
-      <div class="g-row-main"><b>${esc(r.customer_name || 'Cliente sin nombre')}</b><small>${r.customer_doc ? esc((DOCS[r.customer_doc_type] || '') + ' ' + r.customer_doc) + ' · ' : ''}${r.items.length} ${r.items.length === 1 ? 'producto' : 'productos'} · ${r.payment_type === 'credito' ? 'crédito' : 'contado'}${r.with_igv === false ? ' · sin IGV' : ''}${who[r.created_by] ? ` · <b class="g-by">hecha por ${esc(who[r.created_by])}</b>` : ''}</small></div>
+      <div class="g-row-main"><b>${esc(r.customer_name || 'Cliente sin nombre')}</b><small>${r.customer_doc ? esc((DOCS[r.customer_doc_type] || '') + ' ' + r.customer_doc) + ' · ' : ''}${r.items.length} ${r.items.length === 1 ? 'producto' : 'productos'} · ${r.payment_type === 'credito' ? 'crédito' : 'contado'}${r.with_igv === false ? ' · sin IGV' : r.igv_included ? ' · IGV incluido' : ''}${who[r.created_by] ? ` · <b class="g-by">hecha por ${esc(who[r.created_by])}</b>` : ''}</small></div>
       <div class="g-row-amt">${cm(r.total, r.currency)}</div>
       <div><span class="pill ${QST[r.status][0]}">${QST[r.status][1]}</span></div>
       <div class="g-row-act">${['pendiente','aceptada'].includes(r.status) ? '<button class="btn pri sm" type="button" data-gbill>Pasar a boleta / factura</button>' : ''}<button class="btn sec sm" type="button" data-gprint>${SVG(I.print)}Ver PDF</button>${moreMenu(acts)}</div></article>`;
@@ -832,7 +842,7 @@ async function renderQuo(){
       <label class="af">Tipo de pago<select class="a-in" name="pay"><option value="contado">Contado</option><option value="credito"${r?.payment_type === 'credito' ? ' selected' : ''}>Crédito</option></select></label>
       <label class="af">Validez de la oferta (días)<input class="a-in" name="vdays" inputmode="numeric" maxlength="3" value="${esc(r?.valid_days ?? 10)}"></label>
       <label class="af">Descuento (monto)<input class="a-in" name="disc" inputmode="decimal" value="${r?.discount ? S2(Number(r.discount)) : ''}" placeholder="0.00"></label>
-      <label class="chk span2"><input type="checkbox" name="igvOn"${r?.with_igv === false ? '' : ' checked'}><span>Agregar IGV (18 %) al total. Desmárcalo si es un acuerdo sin factura.</span></label></div>
+      <label class="af span2">IGV<select class="a-in" name="igvMode">${[['mas', 'Precios sin IGV: se suma el 18 % al total'], ['sin', 'Sin IGV (acuerdo sin factura)'], ['incl', 'El precio ya incluye el IGV (el total no cambia)']].map(([v, t]) => `<option value="${v}"${igvModeOf(r) === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label></div>
       <div class="g-qtot" data-gqtot></div>
       <details class="g-det"><summary>Contacto y vendedor que salen en esta cotización</summary><div class="grid2">
       <label class="af">Correo<input class="a-in" name="email" type="email" maxlength="120" value="${esc(c.email)}"></label>
@@ -844,13 +854,13 @@ async function renderQuo(){
       let ls; try { ls = readLines(); } catch (err) { return bad(err.message); }
       const vd = gForm.vdays.value.trim() === '' ? null : Math.round(num(gForm.vdays.value));
       if (vd != null && (vd < 0 || vd > 365)) return bad('La validez va de 0 a 365 días.');
-      const tt = quoteTotals(lineTotal(ls), num(gForm.disc.value), gForm.igvOn.checked);
+      const mode = gForm.igvMode.value, tt = quoteTotals(lineTotal(ls), num(gForm.disc.value), mode !== 'sin', mode === 'incl');
       if (tt.discount > tt.subtotal) return bad('El descuento no puede ser mayor que el subtotal.');
       const cname = gForm.cname.value.trim(), cl = clients.find(x => x.name === cname);
       const body = { customer_id: cl ? cl.id : null, customer_name: cname || null, customer_doc_type: gForm.dt.value,
         customer_doc: gForm.dt.value === 'ninguno' ? null : (gForm.doc.value.trim() || null), items: ls, currency: gForm.cur.value, payment_type: gForm.pay.value,
         valid_days: vd, valid_until: vd != null ? new Date(Date.now() - 5 * 3600e3 + vd * 864e5).toISOString().slice(0, 10) : null,
-        with_igv: gForm.igvOn.checked, discount: tt.discount, subtotal: tt.subtotal, igv: tt.igv, total: tt.total, notes: gForm.notes.value.trim() || null,
+        with_igv: mode !== 'sin', igv_included: mode === 'incl', discount: tt.discount, subtotal: tt.subtotal, igv: tt.igv, total: tt.total, notes: gForm.notes.value.trim() || null,
         contact: { email: gForm.email.value.trim(), phone: gForm.phone.value.trim(), seller: gForm.seller.value.trim(), seller_email: gForm.semail.value.trim(), customer_email: gForm.cmail.value.trim(), customer_phone: gForm.cphone.value.trim() } };
       const saved = r && !copy ? (await UPD('quotes', r.id, body))[0] : (await INS('quotes', body))[0];
       if (!cl) rememberCustomer({ doc_type: body.customer_doc_type, doc_number: body.customer_doc, name: cname, phone: gForm.cphone.value, email: gForm.cmail.value });
@@ -860,14 +870,17 @@ async function renderQuo(){
     }, 'Guardar y ver PDF');
     const sym = () => CUR[gForm.cur.value] || 'S/';
     const showTot = sub => {
-      const tt = quoteTotals(sub ?? 0, num(gForm.disc.value), gForm.igvOn.checked);
-      gForm.querySelector('[data-gqtot]').innerHTML = `<div><span>Subtotal</span><b>${sym()} ${S2(tt.subtotal)}</b></div>${tt.discount ? `<div><span>Descuento</span><b>− ${sym()} ${S2(tt.discount)}</b></div>` : ''}<div><span>IGV (18 %)</span><b>${gForm.igvOn.checked ? sym() + ' ' + S2(tt.igv) : 'No incluye'}</b></div><div class="big"><span>Total</span><b>${sym()} ${S2(tt.total)}</b></div>`
-        + (gForm.igvOn.checked || !(tt.total > 0) ? '' : `<p class="g-note">Si después el cliente pide boleta o factura, el precio no cambia: se emite por ${sym()} ${S2(tt.total)} y el IGV (${sym()} ${S2(tt.total - Math.round(tt.total / 1.18 * 100) / 100)}) sale de ese monto.</p>`);
+      const mode = gForm.igvMode.value, on = mode !== 'sin', tt = quoteTotals(sub ?? 0, num(gForm.disc.value), on, mode === 'incl'), y = sym();
+      const igvIn = R2 => S2(tt.total - Math.round(tt.total / 1.18 * 100) / 100);
+      gForm.querySelector('[data-gqtot]').innerHTML = `<div><span>Subtotal${mode === 'incl' ? ' (sin IGV)' : ''}</span><b>${y} ${S2(tt.show.sub)}</b></div>${tt.discount ? `<div><span>Descuento</span><b>− ${y} ${S2(tt.show.disc)}</b></div>` : ''}<div><span>IGV (18 %)</span><b>${on ? y + ' ' + S2(tt.igv) : 'No incluye'}</b></div><div class="big"><span>Total</span><b>${y} ${S2(tt.total)}</b></div>`
+        + (!(tt.total > 0) ? '' : mode === 'sin'
+          ? `<p class="g-note">Si después el cliente pide factura, cambia el IGV a <b>“El precio ya incluye el IGV”</b> y guarda: el total sigue en ${y} ${S2(tt.total)} y la cotización muestra el IGV (${y} ${igvIn()}).</p>`
+          : mode === 'incl' ? `<p class="g-note">Los precios que escribiste ya traen el IGV: en el PDF salen sin IGV y el IGV (${y} ${S2(tt.igv)}) se suma hasta el mismo total de ${y} ${S2(tt.total)}.</p>` : '');
     };
     let lastSub = 0;
     const recalc = wireLines('price', sub => { lastSub = sub; showTot(sub); });
     gForm.querySelector('.g-total').hidden = true;
-    ['disc', 'igvOn'].forEach(k => gForm[k].addEventListener(k === 'disc' ? 'input' : 'change', () => showTot(lastSub)));
+    ['disc', 'igvMode'].forEach(k => gForm[k].addEventListener(k === 'disc' ? 'input' : 'change', () => showTot(lastSub)));
     gForm.cur.addEventListener('change', () => { gForm.querySelector('[data-gtotal]').dataset.cur = gForm.cur.value; recalc(); });
     wireDocLookup({ typeOf: () => gForm.dt.value, numEl: gForm.doc, nameEl: gForm.cname, stEl: gForm.querySelector('[data-gdst]') });
     gForm.cname.addEventListener('change', () => { const x = clients.find(y => y.name === gForm.cname.value.trim()); if (x){ gForm.dt.value = x.doc_type || 'dni'; gForm.doc.value = x.doc_number || ''; if (x.email && !gForm.cmail.value) gForm.cmail.value = x.email; if (x.phone && !gForm.cphone.value) gForm.cphone.value = x.phone; } });
@@ -890,9 +903,9 @@ async function renderQuo(){
         const sub = r.subtotal ?? lineTotal(r.items), f = sub > 0 ? Math.max(0, 1 - (Number(r.discount) || 0) / sub) : 1;
         openBill({ code: r.code, customer_name: r.customer_name || '', cdt: r.customer_doc_type && r.customer_doc_type !== 'ninguno' ? r.customer_doc_type : (r.customer_doc_type || 'dni'), cdoc: r.customer_doc || '',
           doc: r.customer_doc_type === 'ruc' ? 'factura' : 'boleta', currency: r.currency || 'PEN', pago: r.payment_type,
-          items: r.items.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, pid: i.pid, value: r.with_igv === false ? Math.round(i.price * f / 1.18 * 1e6) / 1e6 : Math.round(i.price * f * 1e6) / 1e6, igv: 'gravado' })) });
+          items: r.items.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, pid: i.pid, value: r.with_igv === false || r.igv_included ? Math.round(i.price * f / 1.18 * 1e6) / 1e6 : Math.round(i.price * f * 1e6) / 1e6, igv: 'gravado' })) });
         if (r.status === 'pendiente'){ await UPD('quotes', r.id, { status:'aceptada' }); r.status = 'aceptada'; draw(); }
-        aMsg(`La cotización ${r.code} se copió a la ${r.customer_doc_type === 'ruc' ? 'factura' : 'boleta'}${r.with_igv === false ? ` con el mismo precio (${CUR[r.currency] || 'S/'} ${S2(Number(r.total) || 0)}, el IGV va incluido)` : ''}. Revisa y toca “Emitir”.`);
+        aMsg(`La cotización ${r.code} se copió a la ${r.customer_doc_type === 'ruc' ? 'factura' : 'boleta'}${r.with_igv === false || r.igv_included ? ` con el mismo precio (${CUR[r.currency] || 'S/'} ${S2(Number(r.total) || 0)}, el IGV va incluido)` : ''}. Revisa y toca “Emitir”.`);
       }
       if (e.target.closest('[data-gdone]')){ await UPD('quotes', r.id, { status:'facturada' }); aMsg(`${r.code} marcada como facturada.`); await load(); }
       if (e.target.closest('[data-gvoid]') && confirm(`¿Anular la cotización ${r.code}?`)){ await UPD('quotes', r.id, { status:'anulada' }); aMsg(`${r.code} anulada.`); await load(); }
