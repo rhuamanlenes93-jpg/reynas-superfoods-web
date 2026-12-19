@@ -43,9 +43,12 @@ async function savePdf(w, btn){
   } catch { w.alert('No se pudo armar el PDF aquí. Toca “Imprimir” y en “Destino” elige “Guardar como PDF”.'); }
   finally { d.body.classList.remove('pdfx'); btn.disabled = false; btn.textContent = txt; }
 }
-const wirePrint = w => { try {
+// mode: 'pdf' descarga el PDF y 'print' abre la impresión apenas carga el documento (botones de la lista)
+const wirePrint = (w, mode) => { try {
   w.document.querySelectorAll('[data-print]').forEach(b => b.addEventListener('click', () => { try { w.focus(); w.print(); } catch {} }));
   w.document.querySelectorAll('[data-pdf]').forEach(b => b.addEventListener('click', () => savePdf(w, b)));
+  if (mode) Promise.all([...w.document.images].map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; setTimeout(r, 4000); })))
+    .then(() => setTimeout(() => { if (mode === 'pdf') w.document.querySelector('[data-pdf]')?.click(); else { try { w.focus(); w.print(); } catch {} } }, 150));
 } catch {} };
 const gErr = err => /does not exist|relation|schema cache|PGRST20[05]/i.test(String(err?.message || err))
   ? 'Este módulo todavía no está activado en la base de datos (falta ejecutar gestion.sql).' : friendly(err);
@@ -174,15 +177,19 @@ window.rsfProds = { load: loadProds, list: () => PRODS, dn, sp, find: findProds,
 /* ---------- panel lateral (formulario) compartido ---------- */
 admin.insertAdjacentHTML('beforeend', `<div class="drawer-a" id="gDrawer" hidden><div class="scrim-a" data-gclose></div>
   <form class="panel-a wide" id="gForm" novalidate><div class="panel-h"><h2 id="gTitle"></h2><button class="x-a" type="button" data-gclose aria-label="Cerrar">${ico('x')}</button></div>
-  <div class="panel-b" id="gBody"></div><div class="panel-f"><span class="a-err" id="gErr" role="alert"></span><button class="btn ghost" type="button" data-gclose>Cancelar</button><button class="btn pri" type="submit" id="gSave">Guardar</button></div></form></div>`);
+  <div class="panel-b" id="gBody"></div><div class="panel-f"><span class="a-err" id="gErr" role="alert"></span><button class="btn ghost" type="button" data-gclose>Cancelar</button><button class="btn sec" type="button" id="gAlt" hidden></button><button class="btn pri" type="submit" id="gSave">Guardar</button></div></form></div>`);
 const gDrawer = $('#gDrawer'), gForm = $('#gForm');
 let onSave = null;
-function drawer(title, html, save, saveTxt = 'Guardar'){
+// alt = { text, fn }: botón aparte (ej.: "Ver PDF" sin guardar)
+let onAlt = null;
+function drawer(title, html, save, saveTxt = 'Guardar', alt = null){
   $('#gTitle').textContent = title; $('#gBody').innerHTML = html; $('#gErr').textContent = ''; $('#gSave').textContent = saveTxt;
   $('#gSave').hidden = !save; onSave = save; gDrawer.hidden = false;
+  const ab = $('#gAlt'); ab.hidden = !alt; ab.textContent = alt?.text || ''; onAlt = alt?.fn || null;
   setTimeout(() => gForm.querySelector('input:not([type=hidden]),select,textarea')?.focus(), 30);
 }
-const closeDrawer = () => { gDrawer.hidden = true; onSave = null; };
+const closeDrawer = () => { gDrawer.hidden = true; onSave = null; onAlt = null; };
+$('#gAlt').addEventListener('click', () => { if (!onAlt) return; $('#gErr').textContent = ''; try { onAlt(); } catch (err) { $('#gErr').textContent = gErr(err); } });
 gDrawer.querySelectorAll('[data-gclose]').forEach(b => b.addEventListener('click', closeDrawer));
 gDrawer.addEventListener('keydown', e => { if (e.key === 'Escape'){ e.stopPropagation(); closeDrawer(); } });
 gForm.addEventListener('submit', async e => {
@@ -1580,7 +1587,7 @@ const QC_CSS = `.wm{position:fixed;left:50%;top:56%;transform:translate(-50%,-50
   .qc .q-firma img{max-height:62px}
   @media print{body.qpage{min-height:272mm}}body.qpage.pdfx{min-height:1118px}body.pdfx .wm{position:absolute;top:600px}`;
 
-function printSheet(s){
+function printSheet(s, mode){
   const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver la ficha técnica.', 'err'); return; }
   const d = s.data || {}, sci = String(d.sci || '').trim();
   const it = t => { const x = nl(t); return sci ? x.replace(new RegExp(escRe(esc(sci)), 'gi'), m => `<i>${m}</i>`) : x; };
@@ -1600,9 +1607,9 @@ function printSheet(s){
     <table class="qk">${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join('')}</table>
     <div class="q-sig"><div><span>Elaborado por</span>${esc(d.made_by || '')}</div><div><span>Aprobado por</span>${esc(d.approved_by || '')}</div><p>Prohibida su reproducción total o parcial sin autorización de la Gerencia</p></div>
     </div></body></html>`);
-  w.document.close(); wirePrint(w);
+  w.document.close(); wirePrint(w, mode);
 }
-function printCert(c){
+function printCert(c, mode){
   const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver el certificado.', 'err'); return; }
   const d = c.data || {}, H = docHead(`${c.code} ${UP(c.product_name)}`, 'CERTIFICADO DE CALIDAD', c.code, { css: QC_CSS, bodyClass: 'qpage' });
   const sg = QSIG || {}, signer = d.signer || '', img = signer && /^data:image\/(png|jpeg);base64,/.test(sg.signature || '') ? sg.signature : '';
@@ -1618,7 +1625,7 @@ function printCert(c){
     ${d.storage ? `<div class="cbox q-st"><h4>Condiciones de almacenamiento</h4><div>${nl(d.storage)}</div></div>` : ''}
     <div class="q-end"><span><b>Fecha:</b> ${dmyS(c.date)}</span>${signer ? `<div class="q-firma">${img ? `<img src="${img}" alt="Firma">` : ''}<div class="q-line">${esc(signer)}<small>${esc(sg.role || 'Control de calidad')}</small></div></div>` : ''}</div>
     </div></body></html>`);
-  w.document.close(); wirePrint(w);
+  w.document.close(); wirePrint(w, mode);
 }
 
 async function renderFic(){
@@ -1628,7 +1635,7 @@ async function renderFic(){
     return `<article class="g-row g-row-c" data-id="${s.id}">
       <div class="g-row-id"><b>${esc(s.code)}</b><small>Versión ${esc(s.version)} · Rev. ${esc(s.revision)}</small></div>
       <div class="g-row-main"><b>${esc(UP(s.product_name))}</b><small>${[s.data?.sci && `<i>${esc(s.data.sci)}</i>`, 'actualizada el ' + fDate(s.updated_at), n && `${n} ${n === 1 ? 'certificado' : 'certificados'}`].filter(Boolean).join(' · ')}</small></div>
-      <div class="g-row-act"><button class="btn sec sm" type="button" data-gcert>Hacer certificado</button><button class="btn sec sm" type="button" data-gprint>${SVG(I.print)}Ver PDF</button>${moreMenu(['<button type="button" data-gedit>Editar</button>', '<button type="button" data-gdup>Duplicar para otro producto</button>', '<button type="button" data-gdel class="dan">Eliminar</button>'])}</div></article>`; };
+      <div class="g-row-act"><button class="btn sec sm" type="button" data-gcert>Hacer certificado</button><button class="btn sec sm" type="button" data-gprint>Ver PDF</button><button class="btn sec sm" type="button" data-gdl>Descargar</button><button class="btn sec sm" type="button" data-gimp>${SVG(I.print)}Imprimir</button>${moreMenu(['<button type="button" data-gedit>Editar</button>', '<button type="button" data-gdup>Duplicar para otro producto</button>', '<button type="button" data-gdel class="dan">Eliminar</button>'])}</div></article>`; };
   const draw = () => {
     const q = nz(box.querySelector('[data-gq]').value);
     const rs = SHEETS.filter(s => !q || nz(`${s.code} ${s.product_name} ${s.data?.sci || ''}`).includes(q));
@@ -1642,6 +1649,16 @@ async function renderFic(){
     const d = { ...SHEET_DEF, ...(last ? { made_by: last.data.made_by, approved_by: last.data.approved_by } : {}), ...(s?.data || {}) };
     if (copy) Object.assign(d, { sci: '', description: '', composition: '' });
     const code = edit ? s.code : nextSheetCode();
+    // lee el formulario (para guardar o para ver el PDF sin guardar)
+    const buildSheet = () => {
+      const name = fv('pname'), auto = !edit && !!gForm.querySelector('[name="code"]').dataset.auto, code = fv('code').toUpperCase();
+      if (!name) return { err: 'Escribe el nombre del producto.' };
+      if (code.length < 3 || /-$/.test(code)) return { err: 'Completa el código de la ficha (ej.: F-SGCIA-RS-02).' };
+      const data = { sci: fv('sci'), part: partVal(), origin: fv('origin'), description: fv('desc'), composition: fv('comp'), sensory: readQ('sens'), physchem: readQ('fq'),
+        conservation: fv('cons'), storage: fv('stor'), pack1: fv('pack1'), pack2: fv('pack2'), shelf: fv('shelf'), labeling: fv('label'), distribution: fv('dist'),
+        usage: fv('use'), consumer: fv('cons2'), made_by: fv('made'), approved_by: fv('appr') };
+      return { auto, body: { code, product_name: name, product_id: fv('pid') || null, version: fv('ver') || '01', revision: fv('rev') || '00', approved_on: fv('apr') || null, data, updated_at: new Date().toISOString() } };
+    };
     drawer(edit ? `Editar ficha ${s.code}` : 'Nueva ficha técnica', `
       <p class="hint">Viene llena con los textos de tu ficha de cúrcuma: cambia solo lo de este producto.</p>
       <h3 class="sub">1. Producto</h3><div class="grid2">
@@ -1668,14 +1685,8 @@ async function renderFic(){
       ${qf('made', 'Elaborado por', d.made_by)}${qf('appr', 'Aprobado por', d.approved_by)}</div>
       <h3 class="sub">7. Para el certificado de calidad</h3><p class="hint">No salen en la ficha: se usan para llenar solos los certificados de este producto.</p><div class="grid2">
       ${partHTML(d.part)}${qf('origin', 'Origen', d.origin)}</div>`, async () => {
-      const name = fv('pname'), auto = !edit && !!gForm.querySelector('[name="code"]').dataset.auto;
-      let code = fv('code').toUpperCase();
-      if (!name) return bad('Escribe el nombre del producto.');
-      if (code.length < 3 || /-$/.test(code)) return bad('Completa el código de la ficha (ej.: F-SGCIA-RS-02).');
-      const data = { sci: fv('sci'), part: partVal(), origin: fv('origin'), description: fv('desc'), composition: fv('comp'), sensory: readQ('sens'), physchem: readQ('fq'),
-        conservation: fv('cons'), storage: fv('stor'), pack1: fv('pack1'), pack2: fv('pack2'), shelf: fv('shelf'), labeling: fv('label'), distribution: fv('dist'),
-        usage: fv('use'), consumer: fv('cons2'), made_by: fv('made'), approved_by: fv('appr') };
-      const body = { code, product_name: name, product_id: fv('pid') || null, version: fv('ver') || '01', revision: fv('rev') || '00', approved_on: fv('apr') || null, data, updated_at: new Date().toISOString() };
+      const b = buildSheet(); if (b.err) return bad(b.err);
+      const { body, auto } = b; let code = body.code;
       // código automático: se vuelve a calcular justo antes de guardar; si alguien tomó el mismo, se usa el siguiente
       let saved;
       for (let k = 0; ; k++){
@@ -1683,8 +1694,8 @@ async function renderFic(){
         try { saved = edit ? (await UPD('tech_sheets', s.id, body))[0] : (await INS('tech_sheets', body))[0]; break; }
         catch (err) { const dup = /tech_sheets_code_key|duplicate/i.test(String(err?.message || err)); if (dup && auto && k < 3) continue; if (dup) return bad(`Ya hay una ficha con el código ${code}.`); throw err; }
       }
-      aMsg(`Ficha ${saved?.code || code} guardada.`); await load(); if (saved) printSheet(saved); return true;
-    }, 'Guardar y ver PDF');
+      aMsg(`Ficha ${saved?.code || code} guardada. Para verla o descargarla usa los botones de la lista.`); await load(); return true;
+    }, 'Guardar', { text: 'Ver PDF', fn: () => { const b = buildSheet(); if (b.err) return bad(b.err); printSheet({ ...(edit ? s : {}), ...b.body }); } });
     wirePart(); wireAutoSci();
     gForm.querySelector('[data-codeedit]')?.addEventListener('click', () => { const ce = gForm.querySelector('[name="code"]'); ce.readOnly = false; delete ce.dataset.auto; ce.focus(); ce.select(); });
     const pn = gForm.querySelector('[name="pname"]');
@@ -1700,6 +1711,8 @@ async function renderFic(){
     const s = SHEETS.find(x => String(x.id) === el.dataset.id); if (!s) return;
     try {
       if (e.target.closest('[data-gprint]')) printSheet(s);
+      if (e.target.closest('[data-gdl]')) printSheet(s, 'pdf');
+      if (e.target.closest('[data-gimp]')) printSheet(s, 'print');
       if (e.target.closest('[data-gedit]')) open(s);
       if (e.target.closest('[data-gdup]')) open(s, true);
       if (e.target.closest('[data-gcert]')){ PENDING_CERT = s.id; aGo('coa'); }
@@ -1718,7 +1731,7 @@ async function renderCoa(){
     return `<article class="g-row g-row-c${off ? ' off' : ''}" data-id="${c.id}">
       <div class="g-row-id"><b>${esc(c.code)}</b><small>${fDate(c.date)}</small></div>
       <div class="g-row-main"><b>${esc(c.product_name)}</b><small>${['Lote ' + esc(c.lot || '-'), c.data?.quantity && esc(c.data.quantity)].filter(Boolean).join(' · ')}${off ? ' <span class="pill grey">Anulado</span>' : ''}</small></div>
-      <div class="g-row-act"><button class="btn sec sm" type="button" data-gprint>${SVG(I.print)}Ver PDF</button>${moreMenu(acts)}</div></article>`; };
+      <div class="g-row-act"><button class="btn sec sm" type="button" data-gprint>Ver PDF</button><button class="btn sec sm" type="button" data-gdl>Descargar</button><button class="btn sec sm" type="button" data-gimp>${SVG(I.print)}Imprimir</button>${moreMenu(acts)}</div></article>`; };
   const draw = () => {
     const q = nz(box.querySelector('[data-gq]').value);
     const rs = CERTS.filter(c => !q || nz(`${c.code} ${c.product_name} ${c.lot || ''}`).includes(q));
@@ -1751,6 +1764,19 @@ async function renderCoa(){
   };
   const open = (c, mode = 'new') => {
     const edit = mode === 'edit', d = c?.data || {};
+    // lee el formulario (para guardar o para ver el PDF sin guardar)
+    const buildCert = () => {
+      const auto = !edit && !!gForm.querySelector('[name="code"]').dataset.auto, name = fv('pname'), lot = fv('lot'), code = fv('code').toUpperCase();
+      if (!name) return { err: 'Escribe el producto.' };
+      if (code.length < 3) return { err: 'Escribe el número del certificado (ej.: COA-00492-2026).' };
+      if (!fv('date')) return { err: 'Elige la fecha del certificado.' };
+      if (!lot) return { err: 'Escribe el número de lote.' };
+      const pk1 = fv('pack1'), pk2 = fv('pack2');
+      const data = { sci: fv('sci'), part: partVal(), origin: fv('origin'), production: fv('prod'), shelf: fv('shelf'), quantity: fv('qty'), pack1: pk1, pack2: pk2,
+        packaging: [pk1 && `${pk1} (envase primario)`, pk2 && `${pk2} (envase secundario)`].filter(Boolean).join('. '),
+        org: readQ('org'), fq: readQ('fq'), storage: fv('stor'), signer: fv('signer') };
+      return { auto, body: { code, product_name: name, lot, date: fv('date'), sheet_id: Number(fv('sheet')) || null, data } };
+    };
     drawer(edit ? `Editar ${c.code}` : 'Nuevo certificado de calidad', `
       <h3 class="sub">1. Producto y lote</h3><div class="grid2">
       <label class="af span2">Ficha técnica del producto<select class="a-in" name="sheet"><option value="">— Sin ficha (lo escribo yo) —</option>${SHEETS.map(s => `<option value="${s.id}"${s.id === c?.sheet_id ? ' selected' : ''}>${esc(UP(s.product_name))} · ${esc(s.code)}</option>`).join('')}</select><small>Al elegirla se llenan solos los datos y las características (o los del último certificado de ese producto).</small></label>
@@ -1770,17 +1796,8 @@ async function renderCoa(){
       <h3 class="sub">5. Almacenamiento y firma</h3><div class="grid2">
       ${qf('stor', 'Condiciones de almacenamiento', d.storage ?? 'Entre 18 y 20 °C. Mantener en lugar fresco y seco, evitar el contacto directo con la luz solar.', { ta: true })}
       ${qf('signer', 'Responsable de calidad (opcional)', d.signer ?? (QSIG?.signer || ''), { span: true, ph: 'Si lo escribes, sale con su firma al pie de la hoja', help: QSIG?.signature ? 'Con la firma virtual guardada en “Firma del certificado”.' : '' })}</div>`, async () => {
-      const auto = !edit && !!gForm.querySelector('[name="code"]').dataset.auto, name = fv('pname'), lot = fv('lot');
-      let code = fv('code').toUpperCase();
-      if (!name) return bad('Escribe el producto.');
-      if (code.length < 3) return bad('Escribe el número del certificado (ej.: COA-00492-2026).');
-      if (!fv('date')) return bad('Elige la fecha del certificado.');
-      if (!lot) return bad('Escribe el número de lote.');
-      const pk1 = fv('pack1'), pk2 = fv('pack2');
-      const data = { sci: fv('sci'), part: partVal(), origin: fv('origin'), production: fv('prod'), shelf: fv('shelf'), quantity: fv('qty'), pack1: pk1, pack2: pk2,
-        packaging: [pk1 && `${pk1} (envase primario)`, pk2 && `${pk2} (envase secundario)`].filter(Boolean).join('. '),
-        org: readQ('org'), fq: readQ('fq'), storage: fv('stor'), signer: fv('signer') };
-      const body = { code, product_name: name, lot, date: fv('date'), sheet_id: Number(fv('sheet')) || null, data };
+      const b = buildCert(); if (b.err) return bad(b.err);
+      const { body, auto } = b; let code = body.code;
       // número automático: se vuelve a calcular justo antes de guardar; si otra persona tomó el mismo, se usa el siguiente
       let saved;
       for (let k = 0; ; k++){
@@ -1788,8 +1805,8 @@ async function renderCoa(){
         try { saved = edit ? (await UPD('quality_certs', c.id, body))[0] : (await INS('quality_certs', body))[0]; break; }
         catch (err) { const dup = /quality_certs_code_key|duplicate/i.test(String(err?.message || err)); if (dup && auto && k < 3) continue; if (dup) return bad(`Ya existe el certificado ${code}. Usa el número que sigue.`); throw err; }
       }
-      aMsg(`Certificado ${saved?.code || code} guardado.`); await load(); if (saved) printCert(saved); return true;
-    }, 'Guardar y ver PDF');
+      aMsg(`Certificado ${saved?.code || code} guardado. Para verlo o descargarlo usa los botones de la lista.`); await load(); return true;
+    }, 'Guardar', { text: 'Ver PDF', fn: () => { const b = buildCert(); if (b.err) return bad(b.err); printCert({ status: edit ? c.status : 'emitido', ...b.body }); } });
     wirePart(); wireAutoSci();
     const codeEl = gForm.querySelector('[name="code"]'), dateEl = gForm.querySelector('[name="date"]'), pn = gForm.querySelector('[name="pname"]');
     dateEl.addEventListener('change', () => { if (codeEl.dataset.auto) codeEl.value = nextCertCode((dateEl.value || today()).slice(0, 4)); });
@@ -1809,6 +1826,8 @@ async function renderCoa(){
     const c = CERTS.find(x => String(x.id) === el.dataset.id); if (!c) return;
     try {
       if (e.target.closest('[data-gprint]')) printCert(c);
+      if (e.target.closest('[data-gdl]')) printCert(c, 'pdf');
+      if (e.target.closest('[data-gimp]')) printCert(c, 'print');
       if (e.target.closest('[data-gedit]')) open(c, 'edit');
       if (e.target.closest('[data-gdup]')){ const { production, quantity, ...keep } = c.data || {}; open({ product_name: c.product_name, sheet_id: c.sheet_id, data: keep }); }
       if (e.target.closest('[data-gvoid]') && confirm(`¿Anular el certificado ${c.code}? Seguirá en la lista marcado como anulado.`)){ await UPD('quality_certs', c.id, { status: 'anulado' }); aMsg(`${c.code} anulado.`); await load(); }
