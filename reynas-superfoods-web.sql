@@ -1082,3 +1082,44 @@ create policy quotes_staff_update on public.quotes for update to authenticated
 -- 35. Cotización con "el precio ya incluye el IGV" (aplicado 18/12/2026, pedido de Reyna): el total queda como se cotizó
 --     y el IGV se desglosa adentro (en el PDF los precios salen sin IGV).
 alter table public.quotes add column igv_included boolean not null default false;
+
+-- =====================================================================
+-- 36) Permisos de la función emitir-comprobante (service_role) — 18/12/2026
+--     Sin esto no podía guardar los avisos de SUNAT del agente ni emitir guías.
+-- =====================================================================
+grant select, update on public.dispatch_guides to service_role;
+grant select, insert, update on public.factus_notifications to service_role;
+
+-- =====================================================================
+-- 37) Factura de exportación (18/12/2026, con los ejemplos de Factus F501-12420)
+--     ítems con afectación 40 (igv_type 'exportacion') y cliente del extranjero (SUNAT tipo 0)
+-- =====================================================================
+alter table public.invoices drop constraint invoices_igv_type_check;
+alter table public.invoices add constraint invoices_igv_type_check check (igv_type = any (array['gravado','exonerado','inafecto','mixto','exportacion']));
+alter table public.invoices drop constraint invoices_customer_doc_type_check;
+alter table public.invoices add constraint invoices_customer_doc_type_check check (customer_doc_type = any (array['dni','ruc','ce','ninguno','extranjero']));
+
+-- =====================================================================
+-- 38) Compras y ventas del mes (18/12/2026, pedido de Reyna: su "balance" de Excel).
+--     Facturas recibidas y ventas hechas fuera del panel; las emitidas desde el panel se suman solas. Solo administradores.
+-- =====================================================================
+create table public.tax_ledger (
+  id bigint generated always as identity primary key,
+  created_at timestamptz not null default now(),
+  created_by uuid default auth.uid(),
+  kind text not null check (kind in ('compra', 'venta')),
+  date date not null default ((now() at time zone 'America/Lima'))::date,
+  doc text check (doc is null or length(doc) <= 40),
+  party text check (party is null or length(party) <= 200),
+  ruc text check (ruc is null or ruc ~ '^[A-Za-z0-9-]{1,15}$'),
+  base numeric(14,2) not null default 0 check (abs(base) < 1e11),
+  igv numeric(14,2) not null default 0 check (abs(igv) < 1e11),
+  total numeric(14,2) not null default 0 check (abs(total) < 1e11),
+  no_igv boolean not null default false,
+  notes text check (notes is null or length(notes) <= 500)
+);
+create index tax_ledger_date_idx on public.tax_ledger (date);
+alter table public.tax_ledger enable row level security;
+create policy tax_ledger_admin on public.tax_ledger for all to authenticated
+  using ((select private.is_admin())) with check ((select private.is_admin()));
+grant select, insert, update, delete on public.tax_ledger to authenticated;

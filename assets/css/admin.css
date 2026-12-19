@@ -655,3 +655,7 @@ select.a-in{padding-right:34px}
 .g-qtot .g-note{margin:8px 0 0;font-size:13px;line-height:1.45}
 /* parte utilizada "Otra…" y número automático del certificado */
 .q-other{margin-top:6px}.admin .a-in[readonly]{background:#F6F4EE;color:#3d3a31}
+/* compras y ventas: resumen del IGV y la renta */
+.cyv-sum{margin-bottom:14px}.cyv-sum .box{padding:14px 16px}.cyv-sum h3{margin:0 0 8px;font-size:15px}.cyv-sum p{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:4px 0;font-size:14px}
+.cyv-sum .cyv-big{margin-top:8px;padding-top:8px;border-top:1px solid var(--line,#E3E8DD);font-weight:700;color:var(--a,#2E6B2A)}.cyv-pct{width:64px;padding:4px 8px;text-align:center;margin:0 4px}
+.cyv-sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}

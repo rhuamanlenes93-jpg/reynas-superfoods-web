@@ -38,7 +38,7 @@ const corsFor = (origin: string): Record<string, string> => ({
 
 Deno.serve(async (req) => {
   let res: Response;
-  try { res = await handle(req); } catch (_e) { res = json({ ok: false, code: 'error', message: 'Error interno de la función.' }, 500); }
+  try { res = await handle(req); } catch (e) { console.error('emitir-comprobante: error interno', String((e as Error)?.message || e).slice(0, 300)); res = json({ ok: false, code: 'error', message: 'Error interno de la función.' }, 500); }
   for (const [k, v] of Object.entries(corsFor(req.headers.get('Origin') || ''))) res.headers.set(k, v);
   return res;
 });
@@ -100,15 +100,23 @@ async function handle(req: Request): Promise<Response> {
   //     El descuento por ítem no tiene formato confirmado: el panel lo resta del valor unitario; si llega uno separado,
   //     queda en espera en vez de emitirse mal. Detracción en dólares: confirmado por Carlos (18/12/2026) que es el mismo formato
   //     y solo cambia la moneda; el monto de la detracción va en soles (con el tipo de cambio del día).
-  const FORMATOS_LISTOS = { detraccion: true, credito: true, nota_credito: true, descuento: false, detraccion_usd: true };
+  //     Factura de exportación (tipo de operación 0200, afectación 40): ejemplo F501-12420 que envió Factus (18/12/2026).
+  //     La nota de crédito de una exportación no tiene ejemplo: queda en espera.
+  const FORMATOS_LISTOS = { detraccion: true, credito: true, nota_credito: true, descuento: false, detraccion_usd: true, exportacion: true, nc_exportacion: false };
   // deno-lint-ignore no-explicit-any
   const conDescuento = (inv.items || []).some((it: any) => Number(it.disc) > 0);
   const detUsd = !!inv.extra?.detraccion?.on && inv.currency === 'USD';
+  // deno-lint-ignore no-explicit-any
+  const conExpo = esExportacion(inv) || (inv.items || []).some((it: any) => it.igv === 'exportacion');
+  const ncExpo = conExpo && inv.doc_type === 'nota_credito';
   const espera = (inv.extra?.detraccion?.on && !FORMATOS_LISTOS.detraccion) || (inv.extra?.pago?.tipo === 'credito' && !FORMATOS_LISTOS.credito)
-    || (inv.doc_type === 'nota_credito' && !FORMATOS_LISTOS.nota_credito) || (conDescuento && !FORMATOS_LISTOS.descuento) || (detUsd && !FORMATOS_LISTOS.detraccion_usd);
+    || (inv.doc_type === 'nota_credito' && !FORMATOS_LISTOS.nota_credito) || (conDescuento && !FORMATOS_LISTOS.descuento) || (detUsd && !FORMATOS_LISTOS.detraccion_usd)
+    || (conExpo && inv.doc_type === 'factura' && !FORMATOS_LISTOS.exportacion) || (ncExpo && !FORMATOS_LISTOS.nc_exportacion);
   if (espera) {
     const msg = conDescuento
       ? 'Tiene un descuento por ítem, que Factus aún no confirma cómo recibir. Bórralo y vuelve a hacerlo con el descuento restado del valor unitario.'
+      : ncExpo
+      ? 'Nota de crédito de una exportación: Factus aún no envió ese ejemplo. Guardada con todos sus datos; por ahora hazla en Phuyusoft.'
       : detUsd
         ? 'Factura en dólares con detracción: Factus aún no envió ese ejemplo. Guardada con todos sus datos; por ahora hazla en Phuyusoft.'
         : 'Guardado con todos sus datos. Se emitirá en cuanto Factus confirme el formato.';
@@ -223,7 +231,12 @@ const AFE: Record<string, any> = {
   gravado: { id: 'VAT', 'sunat-id': '1000', nombre: 'IGV', porcentaje: 18.0, 'afectacion-igv': '10' },
   exonerado: { id: 'VAT', 'sunat-id': '9997', nombre: 'EXO', porcentaje: 0.0, 'afectacion-igv': '20' },
   inafecto: { id: 'FRE', 'sunat-id': '9998', nombre: 'INA', porcentaje: 0.0, 'afectacion-igv': '30' },
+  // exportación (ejemplo F501-12420 de Factus): sin IGV, afectación 40
+  exportacion: { id: 'FRE', 'sunat-id': '9995', nombre: 'EXP', porcentaje: 0.0, 'afectacion-igv': '40' },
 };
+// Factura de exportación: cliente del extranjero, todo con afectación 40 y tipo de operación 0200
+// deno-lint-ignore no-explicit-any
+export const esExportacion = (inv: any) => inv?.doc_type === 'factura' && (inv.igv_type === 'exportacion' || !!inv.extra?.exportacion?.on);
 const UNITS = new Set(['NIU', 'KGM', 'SA', 'BX', 'TNE', 'BG', 'PK', 'GRM', 'LTR', 'ZZ']);
 const TIPO_DOC: Record<string, string> = { factura: '01', boleta: '03', nota_credito: '07' };
 const limaDate = (d: string | Date) => new Date(new Date(d).getTime() - 5 * 3600 * 1000).toISOString().slice(0, 10);
@@ -236,11 +249,16 @@ const detEnMoneda = (inv: any) => { const d = inv.extra?.detraccion; if (!d?.on)
 // deno-lint-ignore no-explicit-any
 export function validarComprobante(inv: any): string | null {
   const ex = inv.extra || {}, d = ex.detraccion;
+  if (esExportacion(inv) && d?.on) return 'Una exportación no lleva detracción.';
   if (inv.doc_type === 'factura' && d?.on) {
     if (!/^\d{3}$/.test(String(d.codigo || ''))) return 'Falta el código del bien o servicio sujeto a detracción.';
     if (!/^\d{8,20}$/.test(String(d.cuenta || ''))) return 'Falta la cuenta del Banco de la Nación para la detracción.';
     if (!(Number(d.porcentaje) > 0) || !(Number(d.monto) > 0)) return 'Revisa el porcentaje y el monto de la detracción.';
     if (inv.currency === 'USD' && !(Number(d.tc) > 0)) return 'Falta el tipo de cambio del día para la detracción en dólares.';
+  }
+  if (esExportacion(inv)) {
+    if (!/^[A-Z]{2}$/.test(String(ex.exportacion?.pais || ''))) return 'Falta el país del cliente (exportación).';
+    if (!String(inv.customer_name || '').trim()) return 'Falta el nombre o la razón social del cliente del extranjero.';
   }
   if (inv.doc_type === 'factura' && ex.pago?.tipo === 'credito') {
     const cuotas = Array.isArray(ex.pago.cuotas) ? ex.pago.cuotas : [];
@@ -261,7 +279,7 @@ export function validarComprobante(inv: any): string | null {
 
 // deno-lint-ignore no-explicit-any
 export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
-  const exo = inv.igv_type === 'exonerado';
+  const exo = inv.igv_type === 'exonerado', expo = esExportacion(inv);
   const lima = new Date(now.getTime() - 5 * 3600 * 1000).toISOString(); // Perú UTC-5, sin horario de verano
 
   let base = 0, igv = 0;
@@ -269,7 +287,7 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
   // deno-lint-ignore no-explicit-any
   const items = (inv.items || []).map((it: any, i: number) => {
     const qty = Number(it.qty) || 1;
-    const kind = AFE[it.igv] ? it.igv : (exo ? 'exonerado' : 'gravado');
+    const kind = expo ? 'exportacion' : (AFE[it.igv] && it.igv !== 'exportacion' ? it.igv : (exo ? 'exonerado' : 'gravado'));
     const tax = AFE[kind], grav = kind === 'gravado';
     // "value" = valor unitario sin IGV (formulario tipo SUNAT); si no existe, se deriva del precio final con IGV
     const unit = it.value != null ? Number(it.value) : (grav ? (Number(it.price) || 0) / 1.18 : Number(it.price) || 0);
@@ -296,7 +314,10 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
   const total = r2(base + igv);
 
   const docCode = ({ dni: '1', ruc: '6', ce: '4', ninguno: '0' } as Record<string, string>)[inv.customer_doc_type] || '0';
-  const cliente: Record<string, string> = docCode === '0'
+  const cliente: Record<string, string> = expo
+    // exportación: cliente no domiciliado (tipo 0), su identificación tributaria si la hay y su país (ej.: BO, US)
+    ? { 'numero-documento': String(inv.customer_doc || '-').slice(0, 15), 'tipo-documento': '0', 'razon-social': String(inv.customer_name || 'CLIENTE').toUpperCase(), pais: String(inv.extra?.exportacion?.pais || '') }
+    : docCode === '0'
     ? { 'numero-documento': '-', 'tipo-documento': '0', 'razon-social': 'CLIENTES VARIOS', pais: 'PE' }
     : { 'numero-documento': String(inv.customer_doc), 'tipo-documento': docCode, 'razon-social': String(inv.customer_name || 'CLIENTE').toUpperCase(), pais: 'PE' };
   if (inv.customer_address) cliente.direccion = String(inv.customer_address).toUpperCase();
@@ -314,7 +335,7 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
   doc['hora-emision'] = lima.slice(11, 19);
   doc['tipo-moneda'] = inv.currency === 'USD' ? 'USD' : 'PEN';
   if (nc) { doc['motivo-nc-dc'] = String(ex.motivo || '01'); doc.sustento = upx(ex.sustento || ex.motivo_txt).slice(0, 250); }
-  else doc['tipo-operacion'] = det ? '1001' : '0101'; // 1001 = operación sujeta a detracción
+  else doc['tipo-operacion'] = expo ? '0200' : det ? '1001' : '0101'; // 0200 = exportación, 1001 = operación sujeta a detracción
   Object.assign(doc, {
     emisor: {
       'numero-documento': billing.ruc,
@@ -335,7 +356,7 @@ export function buildFactusPayload(inv: any, billing: any, now = new Date()) {
     impuestos: Object.entries(groups).map(([k, g]) => ({ id: AFE[k].id, 'sunat-id': AFE[k]['sunat-id'], nombre: AFE[k].nombre, 'base-imponible': r2(g.base), 'total-impuesto': r2(g.tax) })),
     totales: {
       'total-impuestos': igv, 'total-descuentos': 0.0, 'total-cargos': 0.0,
-      'importe-total': total, 'total-items': base, 'total-con-impuestos': total, 'total-anticipo': 0.0,
+      'importe-total': total, ...(expo ? { 'total-sin-impuestos': base } : {}), 'total-items': base, 'total-con-impuestos': total, 'total-anticipo': 0.0,
     },
   });
   // Forma de pago (facturas): contado, o crédito con monto pendiente (total menos detracción) y cuotas 001, 002…
@@ -479,7 +500,9 @@ async function factusPortalPdf(inv: any, billing: any): Promise<{ ok: boolean; p
 //   transporte público  -> modalidad-traslado '01' + transportista + fecha-entrega
 //   transporte privado  -> modalidad-traslado '02' + fecha-inicio + placa-vehiculo + conductores
 //   vehículo M1 o L     -> indicador SUNAT_Envio_IndicadorTrasladoVehiculoM1L + solo la placa (sin conductor)
-//   motivos 02, 04 y 07 -> el destinatario es el mismo remitente; 02 y 07 llevan datos del proveedor (en espera de Factus)
+//   motivos 02, 04 y 07 -> el destinatario es el mismo remitente (RS 123-2022, anexo 12)
+//   motivos 02 y 07     -> proveedor en "tercero" (ejemplos T001-3554 y T001-3601 de Factus, 18/12/2026); la partida es
+//                          el local del proveedor (ruc-partida) y la llegada el de Reyna (ruc-llegada)
 // La serie (T…) se configura en Facturación → Datos de la empresa (billing.serie_guia).
 // ---------------------------------------------------------------------------
 export const MOTIVOS_GRE: Record<string, string> = {
@@ -557,11 +580,14 @@ export function buildGuiaPayload(g: any, billing: any, now = new Date()) {
   if (Number(g.packages) > 0) traslado['numero-bultos'] = Math.round(Number(g.packages));
   traslado['direccion-partida'] = up(g.origin).slice(0, 200);
   traslado['ubigeo-partida'] = g.origin_ubigeo;
-  traslado['ruc-partida'] = ruc;
-  traslado['establecimiento-partida'] = billing.establecimiento || '0000';
+  const conProv = MOTIVO_PROVEEDOR.includes(motivo);
+  // con proveedor, la mercadería sale del local del proveedor: su RUC (o el escrito en "RUC del punto de partida")
+  const rucPartida = conProv ? (/^\d{11}$/.test(String(g.origin_ruc || '')) ? String(g.origin_ruc) : g.supplier_doc_type === 'ruc' ? String(g.supplier_doc) : '') : ruc;
+  if (rucPartida) { traslado['ruc-partida'] = rucPartida; traslado['establecimiento-partida'] = conProv ? '0000' : (billing.establecimiento || '0000'); }
   traslado['direccion-llegada'] = up(g.destination).slice(0, 200);
   traslado['ubigeo-llegada'] = g.destination_ubigeo;
   if (motivo === '04') { traslado['ruc-llegada'] = ruc; traslado['establecimiento-llegada'] = g.dest_establishment || '0000'; }
+  if (conProv) { traslado['ruc-llegada'] = ruc; traslado['establecimiento-llegada'] = g.dest_establishment || billing.establecimiento || '0000'; }
   traslado.tramos = [tramo];
 
   // deno-lint-ignore no-explicit-any
@@ -575,6 +601,7 @@ export function buildGuiaPayload(g: any, billing: any, now = new Date()) {
     cliente: MOTIVO_DEST_PROPIO.includes(motivo)
       ? { 'numero-documento': ruc, 'tipo-documento': '6', 'razon-social': up(billing.razon_social) }
       : { 'numero-documento': String(g.customer_doc), 'tipo-documento': DOC_ID[g.customer_doc_type] || '6', 'razon-social': up(g.customer_name) },
+    ...(conProv ? { tercero: { 'numero-documento': String(g.supplier_doc), 'tipo-documento': DOC_ID[g.supplier_doc_type] || '6', 'razon-social': up(g.supplier_name) } } : {}),
     // deno-lint-ignore no-explicit-any
     items: (g.items || []).map((it: any, i: number) => ({
       id: i + 1, cantidad: Number(it.qty) || 1, 'unidad-medida': it.unit && /^[A-Z0-9]{2,3}$/.test(it.unit) ? it.unit : 'NIU',
@@ -584,7 +611,8 @@ export function buildGuiaPayload(g: any, billing: any, now = new Date()) {
     traslado,
   };
   if (!o.observaciones) delete o.observaciones;
-  const rel = parseRelDoc(g.related_doc, ruc);
+  // la factura de la compra (02) o del servicio (07) la emite el proveedor: va con su RUC
+  const rel = parseRelDoc(g.related_doc, conProv && g.supplier_doc_type === 'ruc' ? String(g.supplier_doc) : ruc);
   if (rel) o['documentos-relacionados'] = [rel];
   return o;
 }
@@ -605,9 +633,8 @@ async function emitirGuia(db: any, id: number, reintentar: boolean, base: string
   }
   const err = validarGuia(g);
   if (err) return json({ ok: false, code: 'datos', message: err });
-  // Datos del proveedor (motivos 02 Compra y 07 Recojo de bienes transformados): Factus aún no envía el ejemplo de cómo
-  // los recibe. No se adivina el formato: la guía queda guardada y se emite cuando llegue (FORMATOS_GUIA.proveedor = true).
-  const FORMATOS_GUIA = { proveedor: false };
+  // Datos del proveedor (motivos 02 Compra y 07 Recojo de bienes transformados): con los ejemplos de Factus del 18/12/2026.
+  const FORMATOS_GUIA = { proveedor: true };
   if (MOTIVO_PROVEEDOR.includes(MOTIVOS_GRE[g.reason]) && !FORMATOS_GUIA.proveedor) {
     const msg = 'Guardada con los datos del proveedor. Las guías de Compra y de Recojo de bienes transformados se emitirán cuando Factus confirme cómo recibe al proveedor; mientras tanto hazla en Phuyusoft o en SUNAT.';
     await db.from('dispatch_guides').update({ message: msg }).eq('id', g.id);
@@ -728,7 +755,7 @@ async function leerNotificaciones(db: any, base: string, s3: boolean) {
         descripcion: String(n?.descripcion ?? '').slice(0, 1000), cdr: n?.cdr ? String(n.cdr).slice(0, 100) : null, event_time: String(n?.createTime ?? '').slice(0, 40), raw: n }));
       // 1) se guardan todos antes del acuse
       const { error } = await db.from('factus_notifications').upsert(filas, { onConflict: 'batch,nid', ignoreDuplicates: true });
-      if (error) return json({ ok: false, code: 'error', message: 'No se pudieron guardar los avisos; no se confirmó la lectura al agente.', recibidas, aplicadas }, 500);
+      if (error) { console.error('avisos SUNAT: no se guardaron', String(error.message || error).slice(0, 300)); return json({ ok: false, code: 'error', message: 'No se pudieron guardar los avisos; no se confirmó la lectura al agente.', recibidas, aplicadas }, 500); }
       recibidas += filas.length;
       // 2) se aplican a comprobantes y guías
       for (const f of filas) {

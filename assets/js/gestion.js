@@ -666,7 +666,7 @@ function printQuote(r){
   const H = docHead(`Cotización ${r.code}`, 'COTIZACIÓN', r.code, { email: c.email, phone: c.phone });
   const until = r.valid_until ? fDate(r.valid_until) : (r.valid_days != null ? fDate(new Date(new Date(r.created_at || Date.now()).getTime() + r.valid_days * 864e5)) : '-');
   const kvs = (rows, cls = '') => `<div class="kv ${cls}">${rows.filter(x => x[1]).map(([k, v]) => `<span>${esc(k)}</span><div>: ${esc(v)}</div>`).join('')}</div>`;
-  const docL = DOCS[r.customer_doc_type] && r.customer_doc_type !== 'ninguno' ? DOCS[r.customer_doc_type] : 'Documento';
+  const docL = DOCS[r.customer_doc_type] && r.customer_doc_type !== 'ninguno' ? DOCS[r.customer_doc_type] : r.customer_doc_type === 'extranjero' ? 'Doc. tributario' : 'Documento';
   const fill = Math.max(0, 4 - r.items.length);
   w.document.write(H.html + `
     <div class="cl">${kvs([['Señor(es)', r.customer_name || '-'], [docL, r.customer_doc || ''], ['Correo', c.customer_email], ['Teléfono', c.customer_phone]])}
@@ -715,7 +715,7 @@ async function printInvoice(inv){
   const pago = ex.pago?.tipo === 'credito' ? 'CRÉDITO' : 'CONTADO';
   const cuotas = ex.pago?.tipo === 'credito' ? (ex.pago.cuotas || []) : [];
   const venc = cuotas.length ? cuotas.map(c => c.fecha).filter(Boolean).sort().pop() : fecha;
-  const docL = DOCS[inv.customer_doc_type] && inv.customer_doc_type !== 'ninguno' ? DOCS[inv.customer_doc_type] : 'Documento';
+  const docL = DOCS[inv.customer_doc_type] && inv.customer_doc_type !== 'ninguno' ? DOCS[inv.customer_doc_type] : inv.customer_doc_type === 'extranjero' ? 'Doc. tributario' : 'Documento';
   const kv = (list, cls = '') => `<div class="kv ${cls}">${list.filter(x => x[1]).map(([k, v]) => `<span>${esc(k)}</span><div>: ${esc(v)}</div>`).join('')}</div>`;
   const refs = [];
   if (inv.doc_type === 'nota_credito' && ex.ref) refs.push(['Documento que modifica', `${ex.ref.serie}-${ex.ref.numero}`], ['Motivo', [ex.motivo, ex.motivo_txt].filter(Boolean).join(' - ')], ['Sustento', ex.sustento]);
@@ -1442,7 +1442,17 @@ const fv = k => String(gForm.querySelector(`[name="${k}"]`)?.value ?? '').trim()
 // campo del formulario (o.ta = texto largo)
 const qf = (k, l, v, o = {}) => o.ta
   ? `<label class="af${o.half ? '' : ' span2'}">${l}<textarea class="a-in" name="${k}" rows="${o.rows || 2}" maxlength="${o.max || 1500}"${o.ph ? ` placeholder="${esc(o.ph)}"` : ''}>${esc(v ?? '')}</textarea>${o.help ? `<small>${o.help}</small>` : ''}</label>`
-  : `<label class="af${o.span ? ' span2' : ''}">${l}<input class="a-in" name="${k}"${o.type ? ` type="${o.type}"` : ''} maxlength="${o.max || 200}" value="${esc(v ?? '')}"${o.ph ? ` placeholder="${esc(o.ph)}"` : ''}>${o.help ? `<small>${o.help}</small>` : ''}</label>`;
+  : `<label class="af${o.span ? ' span2' : ''}">${l}${o.mu ? '<span class="q-mu">' : ''}<input class="a-in" name="${k}"${o.type ? ` type="${o.type}"` : ''} maxlength="${o.max || 200}" value="${esc(v ?? '')}"${o.ph ? ` placeholder="${esc(o.ph)}"` : ''}>${o.mu ? '<button type="button" class="q-mubtn" data-mu title="Escribir µ (micras)" aria-label="Escribir el símbolo de micras µ">µ</button></span>' : ''}${o.help ? `<small>${o.help}</small>` : ''}</label>`;
+// botón µ: escribe el símbolo de micras donde está el cursor (el teclado no lo tiene)
+document.addEventListener('click', e => { const b = e.target.closest('[data-mu]'); if (!b) return; e.preventDefault();
+  const el = b.parentElement.querySelector('input'); if (!el) return; const a = el.selectionStart ?? el.value.length, z = el.selectionEnd ?? a;
+  el.value = el.value.slice(0, a) + 'µ' + el.value.slice(z); el.focus(); el.setSelectionRange(a + 1, a + 1); el.dispatchEvent(new Event('input', { bubbles: true })); });
+// empaque del certificado: envase primario y secundario por separado (los antiguos venían en una sola línea)
+const packParts = d => { if (d.pack1 != null || d.pack2 != null) return [d.pack1 || '', d.pack2 || ''];
+  const t = String(d.packaging || ''), m1 = t.match(/^(.*?)\s*\(envase primario\)/i), m2 = t.match(/(?:\)\.?\s*|^)([^()]*?)\s*\(envase secundario\)/i);
+  if (!m1 && !m2) return [t, ''];
+  return [m1 ? m1[1].trim() : '', m2 ? m2[1].replace(/^[.\s]+/, '').trim() : '']; };
+const cleanPack = t => (x => x ? x[0].toUpperCase() + x.slice(1) : '')(String(t || '').replace(/\.$/, '').replace(/\s*\(presentaci[oó]n[^)]*\)/i, '').replace(/^envase\s+/i, '').trim());
 // filas editables (características): 2 columnas en la ficha, 3 en el certificado
 const qRow = (ph, r = []) => `<div class="q-row c${ph.length}">${ph.map((p, i) => `<input class="a-in" maxlength="160" value="${esc(r[i] || '')}" placeholder="${esc(p)}" aria-label="${esc(p)}">`).join('')}<button class="btn icon" type="button" data-qdel aria-label="Quitar fila">${ico('x')}</button></div>`;
 const qRows = (key, rows, ph) => `<div class="q-rows" data-qr="${key}" data-ph="${esc(ph.join('|'))}">${(rows && rows.length ? rows : [[]]).map(r => qRow(ph, r)).join('')}</div><button class="btn ghost sm" type="button" data-qadd="${key}">${ico('plus')}Agregar fila</button>`;
@@ -1472,13 +1482,15 @@ const certFromSheet = s => {
   if (last){ const { production, quantity, ...keep } = last.data || {}; return { product_name: last.product_name, data: keep }; }
   const d = s.data || {}, shelf = (String(d.shelf || '').match(/\d+\s*(?:años?|meses|mes)/i) || [''])[0];
   return { product_name: cap(s.product_name), data: { sci: d.sci || '', part: d.part || '', origin: d.origin || 'Perú', shelf, storage: d.storage || '',
-    packaging: (t => t ? `${t[0].toUpperCase()}${t.slice(1)} (envase primario)` : '')(String(d.pack1 || '').replace(/\.$/, '').replace(/\s*\(presentaci[oó]n[^)]*\)/i, '').replace(/^envase\s+/i, '').trim()),
+    pack1: cleanPack(d.pack1), pack2: cleanPack(d.pack2),
     org: (d.sensory || []).map(([k, v]) => [/^aspecto$/i.test(k) ? 'Apariencia' : k, v, 'Conforme']), fq: (d.physchem || []).map(([k, v]) => [k, v, 'Conforme']) } };
 };
 // siguiente número: continúa la numeración de Reyna (su último en Word: COA-00492-2026, Harina de berenjena)
 // cada año empieza en 1 (COA-00001-2027); en 2026 sigue al último en Word (COA-00492-2026)
 const yearNow = () => new Date(Date.now() - 5 * 3600e3).getUTCFullYear();
 const nextCertCode = (y = yearNow()) => { y = Number(y) || yearNow();
+  // si ya hay certificados con un año mayor (ej.: COA-00001-2027 hecho en diciembre), se sigue con ese año
+  y = Math.max(y, ...CERTS.map(c => Number((String(c.code).match(/^COA-\d+-(\d{4})$/i) || [])[1]) || 0));
   const ns = CERTS.map(c => String(c.code).match(/^COA-(\d+)-(\d{4})$/i)).filter(m => m && Number(m[2]) === y).map(m => Number(m[1]));
   return `COA-${String(ns.length ? Math.max(...ns) + 1 : (y === 2026 ? 493 : 1)).padStart(5, '0')}-${y}`; };
 // nombre científico de la materia prima y parte utilizada, sugeridos por el nombre del producto (se pueden corregir)
@@ -1561,7 +1573,11 @@ const QC_CSS = `.wm{position:fixed;left:50%;top:56%;transform:translate(-50%,-50
   .q-firma img{display:block;max-width:220px;max-height:78px;margin:0 auto 2px;object-fit:contain}.q-line{border-top:1px solid var(--mut);padding-top:5px}.q-line small{display:block;color:var(--mut)}
   /* el cuadro de firmas va al pie de la hoja (en pantalla, al imprimir y en el PDF) */
   body.qpage{display:flex;flex-direction:column;min-height:262mm}body.qpage>.fk,body.qpage>.qc{flex:1 0 auto;display:flex;flex-direction:column}
-  .fk .q-sig,.qc .q-end{margin-top:auto}.fk table.qk{margin-bottom:14px}.qc .q-st,.qc table.q3:last-of-type{margin-bottom:22px}
+  .fk .q-sig,.qc .q-end{margin-top:auto}.fk table.qk{margin-bottom:14px}.qc .q-st,.qc table.q3:last-of-type{margin-bottom:12px}
+  /* certificado más compacto: con la firma tiene que entrar en una sola hoja */
+  .qc .qt{margin:12px 0 0}.qc table.qk{margin-top:9px}.qc table.qk th{padding:3.5px 10px}.qc table.qk td{padding:3px 10px;line-height:1.35}
+  .qc .q-h{margin:10px 0 0}.qc table.q3 th{padding:4px 6px}.qc table.q3 td{padding:2.5px 6px}.qc .q-st{margin-top:10px}.qc .cbox div{padding:6px 11px;line-height:1.45}
+  .qc .q-firma img{max-height:62px}
   @media print{body.qpage{min-height:272mm}}body.qpage.pdfx{min-height:1118px}body.pdfx .wm{position:absolute;top:600px}`;
 
 function printSheet(s){
@@ -1591,7 +1607,8 @@ function printCert(c){
   const d = c.data || {}, H = docHead(`${c.code} ${UP(c.product_name)}`, 'CERTIFICADO DE CALIDAD', c.code, { css: QC_CSS, bodyClass: 'qpage' });
   const sg = QSIG || {}, signer = d.signer || '', img = signer && /^data:image\/(png|jpeg);base64,/.test(sg.signature || '') ? sg.signature : '';
   const info = [['N° certificado', esc(c.code)], ['Producto', esc(c.product_name)], ['Nombre científico', d.sci ? `<i>${esc(d.sci)}</i>` : ''], ['Parte utilizada', esc(d.part)],
-    ['Origen', esc(d.origin)], ['Número de lote', esc(c.lot)], ['F. producción', esc(d.production)], ['Vida útil', esc(d.shelf)], ['Empaque', esc(d.packaging)], ['Cantidad', esc(d.quantity)]].filter(([, v]) => v);
+    ['Origen', esc(d.origin)], ['Número de lote', esc(c.lot)], ['F. producción', esc(d.production)], ['Vida útil', esc(d.shelf)],
+    ['Empaque', (([p1, p2]) => [p1 && `${esc(p1)} (envase primario)`, p2 && `${esc(p2)} (envase secundario)`].filter(Boolean).join('<br>'))(packParts(d))], ['Cantidad', esc(d.quantity)]].filter(([, v]) => v);
   const tbl = (h, rows) => `<table class="it q3"><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(r => `<tr>${h.map((_, i) => `<td>${esc(r[i] || '')}</td>`).join('')}</tr>`).join('')}</table>`;
   w.document.write(H.html + `<div class="wm">${esc(H.rs)}</div><div class="qc">
     <div class="qt"><h1>${esc(UP(c.product_name))}</h1>${c.status === 'anulado' ? '<p class="anul">ANULADO</p>' : ''}</div>
@@ -1642,7 +1659,7 @@ async function renderFic(){
       <h3 class="sub">5. Conservación, envase y vida útil</h3><div class="grid2">
       ${qf('cons', 'Método de conservación', d.conservation, { span: true })}
       ${qf('stor', 'Condiciones de almacenamiento y distribución', d.storage, { ta: true })}
-      ${qf('pack1', 'Envase primario', d.pack1, { span: true, max: 300 })}${qf('pack2', 'Envase secundario', d.pack2, { span: true, max: 300 })}
+      ${qf('pack1', 'Envase primario', d.pack1, { span: true, max: 300, mu: true })}${qf('pack2', 'Envase secundario', d.pack2, { span: true, max: 300, mu: true, help: 'Para las micras toca el botón <b>µ</b>.' })}
       ${qf('shelf', 'Vida útil del producto', d.shelf, { ta: true })}</div>
       <h3 class="sub">6. Rotulado, distribución y uso</h3><div class="grid2">
       ${qf('label', 'Etiquetado y rotulado', d.labeling, { ta: true, rows: 4, help: 'Un dato por línea.' })}
@@ -1746,7 +1763,8 @@ async function renderCoa(){
       <h3 class="sub">2. Datos del producto</h3><div class="grid2">
       ${qf('sci', 'Nombre científico', d.sci, { ph: 'Ej.: Glycine max', help: 'Sale en cursiva. Se llena solo con el producto; puedes corregirlo.' })}${partHTML(d.part)}
       ${qf('origin', 'Origen', d.origin ?? 'Perú')}${qf('shelf', 'Vida útil', d.shelf, { ph: 'Ej.: 1 año' })}
-      ${qf('pack', 'Empaque', d.packaging, { span: true, max: 300, ph: 'Ej.: Bolsa de polietileno transparente 4µ (envase primario)' })}</div>
+      ${(([p1, p2]) => qf('pack1', 'Envase primario', p1, { span: true, max: 200, mu: true, ph: 'Ej.: Bolsa de polietileno transparente 4µ de alta densidad' })
+        + qf('pack2', 'Envase secundario', p2, { span: true, max: 200, mu: true, ph: 'Ej.: Saco kraft bicapa (déjalo vacío si no lleva)', help: 'Para las micras toca el botón <b>µ</b>.' }))(packParts(d))}</div>
       <h3 class="sub">3. Características organolépticas</h3>${qRows('org', d.org || [['Apariencia', '', 'Conforme'], ['Color', '', 'Conforme'], ['Olor', 'Característico', 'Conforme'], ['Sabor', 'Característico', 'Conforme']], ['Parámetro', 'Especificación', 'Resultado'])}
       <h3 class="sub">4. Características fisicoquímicas</h3>${qRows('fq', d.fq || [['Humedad', '< 10%', 'Conforme'], ['Granulometría', '80 mesh', 'Conforme']], ['Prueba', 'Especificación', 'Resultado'])}
       <h3 class="sub">5. Almacenamiento y firma</h3><div class="grid2">
@@ -1758,7 +1776,9 @@ async function renderCoa(){
       if (code.length < 3) return bad('Escribe el número del certificado (ej.: COA-00492-2026).');
       if (!fv('date')) return bad('Elige la fecha del certificado.');
       if (!lot) return bad('Escribe el número de lote.');
-      const data = { sci: fv('sci'), part: partVal(), origin: fv('origin'), production: fv('prod'), shelf: fv('shelf'), quantity: fv('qty'), packaging: fv('pack'),
+      const pk1 = fv('pack1'), pk2 = fv('pack2');
+      const data = { sci: fv('sci'), part: partVal(), origin: fv('origin'), production: fv('prod'), shelf: fv('shelf'), quantity: fv('qty'), pack1: pk1, pack2: pk2,
+        packaging: [pk1 && `${pk1} (envase primario)`, pk2 && `${pk2} (envase secundario)`].filter(Boolean).join('. '),
         org: readQ('org'), fq: readQ('fq'), storage: fv('stor'), signer: fv('signer') };
       const body = { code, product_name: name, lot, date: fv('date'), sheet_id: Number(fv('sheet')) || null, data };
       // número automático: se vuelve a calcular justo antes de guardar; si otra persona tomó el mismo, se usa el siguiente
@@ -1811,10 +1831,148 @@ const ICONS = {
   emp: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.3-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c2 .7 3.2 2.5 3.6 5.2"/>',
   suc: '<path d="M4 10h16v10H4z"/><path d="M3 10l2-6h14l2 6"/><path d="M10 20v-5h4v5"/>',
   rep: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  cyv: '<path d="M4 4h16v16H4z"/><path d="M4 9h16M9 9v11"/><path d="M12.5 13h4M12.5 16.5h4"/>',
   fic: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 11h1.5M9 15h1.5M13 11h3M13 15h3"/>',
   coa: '<circle cx="12" cy="9" r="5.5"/><path d="M9.6 14L8 21l4-2.2 4 2.2-1.6-7"/><path d="M9.8 9.2l1.6 1.6 2.9-3"/>',
   gui: '<path d="M3 6h11v10H3z"/><path d="M14 9h4l3 3v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/><path d="M6 9h5M6 12h3"/>',
 };
+/* ---------- COMPRAS Y VENTAS DEL MES (el "balance" de Reyna: IGV a pagar y renta del mes) ---------- */
+// Compras: facturas que recibe (proveedor, gravado, IGV). Ventas: las emitidas desde el panel se suman solas;
+// las hechas en SUNAT o Phuyusoft se agregan a mano. Igual que su Excel: IGV del mes = IGV ventas − IGV compras,
+// renta = (ventas gravadas + ventas sin IGV) × 1.5 %.
+const rr = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const RENTA_KEY = 'rsf.renta.pct';
+const rentaPct = () => { try { const v = Number(localStorage.getItem(RENTA_KEY)); return v > 0 && v < 30 ? v : 1.5; } catch { return 1.5; } };
+const limaDay = d => String(d || '').length === 10 ? d : new Date(new Date(d).getTime() - 5 * 3600e3).toISOString().slice(0, 10);
+const NUM_DOC = r => `${r.series}-${Number(r.number)}`;
+// comprobantes del panel aceptados (sin los rechazados o anulados en SUNAT); la nota de crédito resta
+const invToLedger = i => { const s = i.doc_type === 'nota_credito' ? -1 : 1, sinIgv = !(Number(i.igv) > 0);
+  return { auto: true, id: 'i' + i.id, kind: 'venta', date: limaDay(i.issued_at || i.created_at), doc: NUM_DOC(i), party: i.customer_name || 'Clientes varios',
+    ruc: i.customer_doc || '', base: rr(s * Number(i.subtotal || 0)), igv: rr(s * Number(i.igv || 0)), total: rr(s * Number(i.total || 0)), no_igv: sinIgv,
+    cur: i.currency || 'PEN', nc: s < 0, expo: i.igv_type === 'exportacion' }; };
+const ledgerCalc = rows => {
+  const sum = (l, f) => rr(l.reduce((t, x) => t + Number(f(x) || 0), 0));
+  const C = rows.filter(r => r.kind === 'compra' && (r.cur || 'PEN') === 'PEN'), V = rows.filter(r => r.kind === 'venta' && (r.cur || 'PEN') === 'PEN');
+  const o = { cBase: sum(C, x => x.base), cIgv: sum(C, x => x.igv), cTot: sum(C, x => x.total),
+    vGrav: sum(V.filter(x => !x.no_igv), x => x.base), vIgv: sum(V, x => x.igv), vSin: sum(V.filter(x => x.no_igv), x => x.base), vTot: sum(V, x => x.total), pct: rentaPct() };
+  o.igvMes = rr(o.vIgv - o.cIgv); o.paraRenta = rr(o.vGrav + o.vSin); o.renta = rr(o.paraRenta * o.pct / 100);
+  o.usd = rows.filter(r => (r.cur || 'PEN') !== 'PEN').length;
+  return o;
+};
+const LEDGER_CSS = `.qt{margin:18px 0 4px;text-align:center}.qt h1{margin:0;font-size:19px;letter-spacing:.5px;color:var(--a)}.qt p{margin:3px 0 0;color:var(--mut);font-size:11px}
+  .lh{margin:16px 0 0;font-size:12.5px;color:var(--a)}table.it.lt{margin-top:6px}table.lt td{text-align:right;white-space:nowrap}table.lt td.l{text-align:left;white-space:normal}
+  table.lt tr.f td{height:auto;font-weight:700;background:var(--soft);border-top:1.2px solid var(--line);padding:5px 6px}table.it.lt tr.sin td{background:#FFF6CC}table.lt tr.nc td{color:#B3261E}.lsum,.lsum .cbox,table.lt tr{break-inside:avoid}
+  .lsum{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}.lsum .cbox div{line-height:1.7}.lsum b{float:right}.lsum .big{font-size:13px;color:var(--a)}
+  .lnote{margin-top:10px;font-size:10px;color:var(--mut)}`;
+function printLedger(mon, rows){
+  const w = window.open('', '_blank'); if (!w){ aMsg('Permite las ventanas emergentes para ver el balance.', 'err'); return; }
+  const c = ledgerCalc(rows), mes = monthName(mon), m = v => `S/ ${S2(v)}`;
+  const H = docHead(`Balance ${mes}`, 'COMPRAS Y VENTAS', mes, { numLabel: 'Mes:', css: LEDGER_CSS });
+  const sorted = k => rows.filter(r => r.kind === k).sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.doc || '').localeCompare(String(b.doc || '')));
+  const tr = r => `<tr class="${r.no_igv && r.kind === 'venta' ? 'sin' : ''}${r.nc ? ' nc' : ''}"><td class="l">${dmyS(r.date)}</td><td class="l">${esc(r.doc || '-')}</td><td class="l">${esc(r.party || '')}${(r.cur || 'PEN') !== 'PEN' ? ' <i>(en dólares, no se suma)</i>' : ''}</td><td>${S2(r.base)}</td><td>${S2(r.igv)}</td><td>${S2(r.total)}</td></tr>`;
+  const tbl = (k, who) => { const l = sorted(k); return l.length ? `<table class="it lt"><tr><th>Fecha</th><th>Factura</th><th>${who}</th><th>Gravado</th><th>IGV</th><th>Total</th></tr>${l.map(tr).join('')}
+    <tr class="f"><td class="l" colspan="3">Total</td><td>${S2(k === 'compra' ? c.cBase : rr(c.vGrav + c.vSin))}</td><td>${S2(k === 'compra' ? c.cIgv : c.vIgv)}</td><td>${S2(k === 'compra' ? c.cTot : c.vTot)}</td></tr></table>` : '<p class="lnote">Sin registros este mes.</p>'; };
+  w.document.write(H.html + `<div class="qt"><h1>BALANCE DE ${esc(mes.toUpperCase())}</h1><p>Compras y ventas del mes · IGV y renta</p></div>
+    <h3 class="lh">Compras</h3>${tbl('compra', 'Proveedor')}
+    <h3 class="lh">Ventas</h3>${tbl('venta', 'Cliente')}
+    <div class="lsum"><div class="cbox"><h4>IGV del mes</h4><div>IGV de ventas<b>${m(c.vIgv)}</b><br>IGV de compras<b>− ${m(c.cIgv)}</b><br><span class="big">${c.igvMes >= 0 ? 'IGV a pagar' : 'Saldo a favor'}<b>${m(Math.abs(c.igvMes))}</b></span></div></div>
+      <div class="cbox"><h4>Renta del mes</h4><div>Ventas netas gravadas<b>${m(c.vGrav)}</b><br>Ventas sin IGV (exportación)<b>${m(c.vSin)}</b><br>Ventas para renta<b>${m(c.paraRenta)}</b><br><span class="big">Renta (${String(c.pct).replace('.', ',')} %)<b>${m(c.renta)}</b></span></div></div></div>
+    <p class="lnote">Las ventas sin IGV (exportación, exoneradas o inafectas) van resaltadas. Montos en soles.${c.usd ? ' Los comprobantes en dólares no se suman: agrégalos en soles con el tipo de cambio del día.' : ''}</p>
+    </body></html>`);
+  w.document.close(); wirePrint(w);
+}
+async function renderCyv(){
+  const box = $('#gv_cyv'); let rows = [], invs = [], mon = monthKey(new Date().toISOString()), tab = 'todo';
+  box.innerHTML = `<div class="g-kpis" data-gk></div><div class="bar g-top"><input class="a-in g-mon" type="month" data-gmon aria-label="Mes" value="${mon}"><label class="srch">${ico('search')}<input type="search" placeholder="Buscar proveedor, cliente o factura…" data-gq aria-label="Buscar"></label>
+    <button class="btn sec" type="button" data-gpdf>${SVG(I.print)}Balance en PDF</button><button class="btn sec" type="button" data-gventa>${ico('plus')}Agregar venta</button><button class="btn pri" type="button" data-gnew>${ico('plus')}Agregar compra</button></div>
+    <div data-gsum></div><div data-gchips></div><div data-glist><p class="aempty">Cargando…</p></div><div data-ghow></div>`;
+  const all = () => [...rows.map(r => ({ ...r, cur: 'PEN' })), ...invs.map(invToLedger)].filter(r => monthKey(r.date) === mon);
+  const row = r => `<article class="g-row" data-id="${r.id}">
+    <div class="g-row-id"><b>${esc(r.doc || 'Sin número')}</b><small>${fDate(r.date)}</small></div>
+    <div class="g-row-main"><b>${esc(r.party || (r.kind === 'compra' ? 'Proveedor' : 'Cliente'))}</b><small>${r.ruc ? esc(r.ruc) + ' · ' : ''}Gravado ${S2(r.base)} · IGV ${S2(r.igv)}${(r.cur || 'PEN') !== 'PEN' ? ' · <b>en dólares: no se suma</b>' : ''}</small></div>
+    <div class="g-row-amt${r.nc ? ' neg' : ''}">${cm(r.total, r.cur || 'PEN')}</div>
+    <div>${r.kind === 'compra' ? '<span class="pill blue">Compra</span>' : '<span class="pill green">Venta</span>'}${r.no_igv && r.kind === 'venta' ? ' <span class="pill amber">Sin IGV</span>' : ''}${r.auto ? ' <span class="pill">Del panel</span>' : ''}</div>
+    <div class="g-row-act">${r.auto ? '' : moreMenu(['<button type="button" data-gedit>Editar</button>', '<button type="button" data-gdel class="dan">Eliminar</button>'])}</div></article>`;
+  const draw = () => {
+    const q = norm(box.querySelector('[data-gq]').value.trim()), list = all(), c = ledgerCalc(list);
+    box.querySelector('[data-gk]').innerHTML = `<div class="g-kpi"><span>Compras del mes</span><b>S/ ${S2(c.cTot)}</b></div><div class="g-kpi"><span>Ventas del mes</span><b>S/ ${S2(c.vTot)}</b></div>
+      <div class="g-kpi"><span>${c.igvMes >= 0 ? 'IGV a pagar' : 'Saldo a favor de IGV'}</span><b>S/ ${S2(Math.abs(c.igvMes))}</b></div><div class="g-kpi"><span>Renta del mes (${String(c.pct).replace('.', ',')} %)</span><b>S/ ${S2(c.renta)}</b></div>`;
+    box.querySelector('[data-gsum]').innerHTML = `<div class="g2 cyv-sum"><div class="box"><h3>IGV del mes</h3><p>IGV de ventas <b>S/ ${S2(c.vIgv)}</b></p><p>IGV de compras <b>− S/ ${S2(c.cIgv)}</b></p><p class="cyv-big">${c.igvMes >= 0 ? 'IGV a pagar' : 'Saldo a favor'} <b>S/ ${S2(Math.abs(c.igvMes))}</b></p></div>
+      <div class="box"><h3>Renta del mes</h3><p>Ventas netas gravadas <b>S/ ${S2(c.vGrav)}</b></p><p>Ventas sin IGV (exportación) <b>S/ ${S2(c.vSin)}</b></p><p>Ventas para renta <b>S/ ${S2(c.paraRenta)}</b></p>
+      <p class="cyv-big">Renta <input class="a-in cyv-pct" data-gpct inputmode="decimal" value="${String(c.pct).replace('.', ',')}" aria-label="Porcentaje de renta"> % <b>S/ ${S2(c.renta)}</b></p></div></div>
+      ${c.usd ? '<p class="hint">Hay comprobantes en dólares este mes: no se suman. Agrégalos como venta en soles con el tipo de cambio del día.</p>' : ''}`;
+    const C = list.filter(r => r.kind === 'compra'), V = list.filter(r => r.kind === 'venta');
+    box.querySelector('[data-gchips]').innerHTML = chipsHTML([['todo', 'Todo', list.length], ['compra', 'Compras', C.length, '#2F6FD6'], ['venta', 'Ventas', V.length, '#3F8F3A']], tab);
+    const shown = list.filter(r => (tab === 'todo' || r.kind === tab) && (!q || norm(`${r.doc || ''} ${r.party || ''} ${r.ruc || ''}`).includes(q)))
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)) || (a.kind === b.kind ? 0 : a.kind === 'venta' ? -1 : 1));
+    box.querySelector('[data-glist]').innerHTML = !list.length
+      ? emptyHTML(SVG(ICONS.cyv), `Sin compras ni ventas en ${monthName(mon)}`, 'Agrega las facturas que te dieron tus proveedores y las ventas que hiciste fuera del panel. Las facturas y boletas que emites desde el panel se suman solas.', '<button class="btn pri" type="button" data-gnew2>' + ico('plus') + 'Agregar compra</button>')
+      : shown.length ? `<div class="g-rows">${shown.map(row).join('')}</div>` : '<p class="aempty">No hay registros con ese filtro.</p>';
+    box.querySelector('[data-ghow]').innerHTML = rows.length < 3 ? stepsHTML('¿Cómo se usa?', ['<b>Agregar compra:</b> cada factura que te dan (luz, insumos, farmacia, ferretería…). Escribe el total y se calculan solos el gravado y el IGV.',
+      '<b>Ventas:</b> las facturas y boletas del panel aparecen solas. Las que haces en SUNAT o Phuyusoft agrégalas con <b>Agregar venta</b> (marca <b>Sin IGV</b> si es exportación).',
+      '<b>Balance en PDF:</b> sale como tu Excel, con el IGV a pagar o el saldo a favor y la renta del mes.']) : '';
+  };
+  const load = async () => {
+    try {
+      [rows, invs] = await Promise.all([T('tax_ledger', 'select=*&order=date.desc,id.desc&limit=5000'),
+        T('invoices', 'select=id,doc_type,series,number,status,sunat_status,customer_name,customer_doc,subtotal,igv,total,currency,igv_type,issued_at,created_at&status=eq.aceptado&order=issued_at.desc&limit=5000').catch(() => [])]);
+      rows = rows.map(r => ({ ...r, base: Number(r.base), igv: Number(r.igv), total: Number(r.total) }));
+      invs = invs.filter(i => i.series && i.number && !['rechazado', 'anulado'].includes(i.sunat_status));
+      draw();
+    } catch (err) { box.querySelector('[data-glist]').innerHTML = `<p class="aempty">${esc(gErr(err))}</p>`; }
+  };
+  const open = (kind, r) => {
+    const parties = [...new Set(rows.filter(x => x.kind === kind && x.party).map(x => x.party))].slice(0, 300);
+    const venta = kind === 'venta';
+    drawer(r ? `Editar ${venta ? 'venta' : 'compra'}` : (venta ? 'Agregar venta' : 'Agregar compra'), `
+      <p class="hint">${venta ? 'Ventas hechas fuera del panel (SUNAT o Phuyusoft). Las emitidas desde el panel ya se suman solas.' : 'La factura que te dio tu proveedor. Escribe el total y se calculan solos el gravado y el IGV (18 %).'}</p>
+      <div class="grid2">
+      <label class="af">Fecha<input class="a-in" type="date" name="date" value="${esc(r?.date || (monthKey(today()) === mon ? today() : mon + '-01'))}"></label>
+      <label class="af">N.° de factura<input class="a-in" name="doc" maxlength="40" value="${esc(r?.doc || '')}" placeholder="${venta ? 'Ej.: E001-350' : 'Ej.: F001-2345'}"></label>
+      <label class="af span2">${venta ? 'Cliente' : 'Proveedor'}<input class="a-in" name="party" maxlength="200" list="gLedP" value="${esc(r?.party || '')}" placeholder="${venta ? 'Ej.: Greenergy S.A.C.' : 'Ej.: Sodimac'}"><datalist id="gLedP">${parties.map(p => `<option value="${esc(p)}">`).join('')}</datalist></label>
+      <label class="af">RUC (opcional)<input class="a-in" name="ruc" maxlength="15" inputmode="numeric" value="${esc(r?.ruc || '')}"></label>
+      <label class="af g-chk"><input type="checkbox" name="noigv"${r?.no_igv ? ' checked' : ''}> Sin IGV${venta ? ' (exportación, exonerada o inafecta)' : ' (exonerado o inafecto)'}</label>
+      <label class="af">Total<input class="a-in" name="tot" inputmode="decimal" value="${r ? S2(r.total) : ''}" placeholder="0.00"><small>Lo que dice la factura en total.</small></label>
+      <label class="af">Gravado (sin IGV)<input class="a-in" name="base" inputmode="decimal" value="${r ? S2(r.base) : ''}" placeholder="0.00"></label>
+      <label class="af">IGV<input class="a-in" name="igv" inputmode="decimal" value="${r ? S2(r.igv) : ''}" placeholder="0.00"><small>Si tu factura dice otro número, corrígelo aquí.</small></label>
+      <label class="af">Notas (opcional)<input class="a-in" name="notes" maxlength="500" value="${esc(r?.notes || '')}"></label></div>`, async () => {
+      const base = rr(num(fv('base'))), igv = rr(num(fv('igv'))), tot = fv('tot') ? rr(num(fv('tot'))) : rr(base + igv), date = fv('date');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return bad('Elige la fecha.');
+      if (!fv('party') && !fv('doc')) return bad(`Escribe ${venta ? 'el cliente' : 'el proveedor'} o el número de la factura.`);
+      if (!tot && !base) return bad('Escribe el total de la factura.');
+      if (Math.abs(rr(base + igv) - tot) > 0.05) return bad(`El gravado más el IGV (${S2(base + igv)}) no da el total (${S2(tot)}). Revisa los números.`);
+      const body = { kind, date, doc: fv('doc') || null, party: fv('party') || null, ruc: fv('ruc').replace(/\s/g, '') || null, base, igv, total: tot,
+        no_igv: gForm.querySelector('[name="noigv"]').checked, notes: fv('notes') || null };
+      if (body.ruc && !/^[A-Za-z0-9-]{1,15}$/.test(body.ruc)) return bad('Revisa el RUC (solo números).');
+      if (r) await UPD('tax_ledger', r.id, body); else await INS('tax_ledger', body);
+      if (monthKey(date) !== mon){ mon = monthKey(date); box.querySelector('[data-gmon]').value = mon; }
+      aMsg(`${venta ? 'Venta' : 'Compra'} guardada.`); await load(); return true;
+    }, 'Guardar');
+    // escribir el total calcula el gravado y el IGV; escribir el gravado calcula el IGV y el total
+    const g = n => gForm.querySelector(`[name="${n}"]`), sin = () => g('noigv').checked;
+    const fromTot = () => { const t = num(g('tot').value); if (!g('tot').value.trim()) return; const b = sin() ? t : t / 1.18; g('base').value = S2(b); g('igv').value = S2(rr(t - rr(b))); };
+    const fromBase = () => { const b = num(g('base').value); if (!g('base').value.trim()) return; const i = sin() ? 0 : rr(b * 0.18); g('igv').value = S2(i); g('tot').value = S2(rr(b + i)); };
+    g('tot').addEventListener('input', fromTot); g('base').addEventListener('input', fromBase);
+    g('igv').addEventListener('input', () => { if (g('base').value.trim()) g('tot').value = S2(rr(num(g('base').value) + num(g('igv').value))); });
+    g('noigv').addEventListener('change', () => { if (g('tot').value.trim()) fromTot(); else fromBase(); });
+  };
+  box.querySelector('[data-gmon]').addEventListener('change', e => { if (/^\d{4}-\d{2}$/.test(e.target.value)){ mon = e.target.value; draw(); } });
+  box.querySelector('[data-gq]').addEventListener('input', draw);
+  box.querySelector('[data-gnew]').addEventListener('click', () => open('compra'));
+  box.querySelector('[data-gventa]').addEventListener('click', () => open('venta'));
+  box.querySelector('[data-gpdf]').addEventListener('click', () => printLedger(mon, all()));
+  box.addEventListener('click', async e => {
+    if (e.target.closest('[data-gnew2]')) return open('compra');
+    const ch = e.target.closest('[data-chip]'); if (ch){ tab = ch.dataset.chip; draw(); return; }
+    const a = e.target.closest('.g-row'); if (!a) return; const r = rows.find(x => String(x.id) === a.dataset.id); if (!r) return;
+    if (e.target.closest('[data-gedit]')) open(r.kind, r);
+    if (e.target.closest('[data-gdel]') && confirm(`¿Eliminar ${r.kind === 'compra' ? 'la compra' : 'la venta'} ${r.doc || r.party || ''}?`)){ try { await DEL('tax_ledger', r.id); aMsg('Eliminado.'); await load(); } catch (err) { aMsg(gErr(err), 'err'); } }
+  });
+  box.addEventListener('change', e => { if (!e.target.matches('[data-gpct]')) return; const v = num(e.target.value);
+    if (v > 0 && v < 30){ try { localStorage.setItem(RENTA_KEY, String(v)); } catch {} } draw(); });
+  await load();
+}
+
 const MODS = [
   ['cli', SIMPLE.cli.title, SIMPLE.cli.help, () => renderSimple('cli')],
   ['inv', 'Inventario', 'Stock de cada producto. Las compras lo suben y las boletas emitidas lo bajan solas; también puedes registrar entradas, salidas y ajustes.', renderInv],
@@ -1822,6 +1980,7 @@ const MODS = [
   ['fic', 'Fichas técnicas', 'La ficha técnica de cada producto terminado, en PDF con tu diseño.', renderFic],
   ['coa', 'Certificados de calidad', 'El certificado de calidad de cada lote, en PDF con tu diseño. Se llena solo con la ficha técnica.', renderCoa],
   ['oc', 'Órdenes de compra', 'Pedidos a tus proveedores en PDF. Cuando llega la mercadería, con un clic se registra la compra y sube el stock.', renderOc],
+  ['cyv', 'Compras y ventas', 'Tu balance del mes: compras, ventas, IGV a pagar o saldo a favor y la renta, como tu Excel.', renderCyv],
   ['com', 'Compras y gastos', 'Lo que entra (compras a proveedores) y lo que pagas (gastos), con el total de cada mes.', renderCom],
   ['prov', SIMPLE.prov.title, SIMPLE.prov.help, () => renderSimple('prov')],
   ['caja', 'Caja', 'Apertura y cierre de caja por empleado, con ventas, ingresos y egresos del día.', renderCaja],
@@ -1844,6 +2003,7 @@ const INTRO = {
   caja: 'El control del día por cada vendedor: se <b>abre</b> con el efectivo inicial, se registran las <b>ventas</b>, los otros ingresos y los gastos, y al <b>cerrar</b> te dice si cuadró. Yape, Plin y transferencias se anotan, pero no se cuentan como efectivo.',
   emp: 'Los datos de tu equipo. Al abrir la caja eliges quién atiende, así sabes cuánto vendió cada uno.',
   suc: 'Tus locales y almacenes. La dirección <b>principal</b> se usa como punto de partida en las guías de remisión.',
+  cyv: 'Tu <b>balance del mes</b>, como tu Excel: las <b>compras</b> (facturas de tus proveedores) y las <b>ventas</b>, con el <b>IGV a pagar</b> (o saldo a favor) y la <b>renta</b>. Las facturas y boletas que emites desde el panel se suman solas; las de SUNAT o Phuyusoft las agregas tú. Sale en PDF.',
   rep: 'Un resumen de cómo va tu negocio: lo que vendiste (comprobantes emitidos), lo que salió (compras y gastos), lo más vendido y cuántas cotizaciones se cerraron. Elige el mes arriba.',
   gui: 'El documento que acompaña la mercadería cuando la trasladas (a un cliente, entre locales o por agencia). Se emite en SUNAT desde aquí (con Factus) y se puede imprimir para que acompañe la carga.',
 };
